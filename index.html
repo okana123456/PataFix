@@ -399,7 +399,7 @@ body{width:100%;max-width:100%;min-height:100%;overflow-x:hidden;overflow-y:visi
 
 <script>
 // ═══ SUPABASE INIT ═══
-const APP_VERSION = 'patafix-2026-11-14-accounting-trail-v1';
+const APP_VERSION = 'patafix-2026-12-03-billing-reminder-v1';
 const SUPABASE_URL = 'https://ixxnjxqwbpetdituqvyp.supabase.co';
 const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Iml4eG5qeHF3YnBldGRpdHVxdnlwIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODQ4MzE3ODUsImV4cCI6MjEwMDQwNzc4NX0.1160hs2orD_D_y8-f46_vmDrn16XngLn2mHWITzv8-8';
 // Added custom storageKey to prevent GoTrue orphaned lock hanging in the browser.
@@ -1027,6 +1027,22 @@ function serviceBillingDueDate(){
 function serviceBillingDateOnly(value){
   return value ? String(value).slice(0,10) : '';
 }
+function originalPataFixBillingState(row, coverageUntil, month, todayStr){
+  const currentRow = serviceBillingDateOnly(row?.billing_month) === month ? row : null;
+  const day = Number(todayStr.slice(8,10));
+  const paid = currentRow?.status === 'paid' &&
+    (!currentRow.paid_until || serviceBillingDateOnly(currentRow.paid_until) >= todayStr);
+  return {
+    status: currentRow?.status || 'pending',
+    paid,
+    locked: !paid && coverageUntil < todayStr && day >= SERVICE_BILLING_LOCK_DAY,
+    reminder: !paid && day >= SERVICE_BILLING_REMINDER_DAY,
+    pending: currentRow?.status === 'initiated',
+    cycleMonth: month,
+    coverageUntil,
+    row: currentRow
+  };
+}
 function isBeforeServiceBillingStart(){
   if(serviceBilling.managed) return false;
   return localISODate() < SERVICE_BILLING_FIRST_REMINDER_DATE;
@@ -1123,6 +1139,13 @@ async function loadServiceBillingStatus({silent=false}={}){
     if(error) throw error;
     if(activePaidError) throw activePaidError;
     const activePaid = (activePaidRows || [])[0] || null;
+    if(currentUser.business_id === 'BIZ-58D22296'){
+      const next = originalPataFixBillingState(data, serviceBillingDateOnly(activePaid?.paid_until), month, todayStr);
+      if(next.paid) localStorage.removeItem(serviceBillingMinKey());
+      setServiceBillingState(next);
+      renderServiceBillingOverlay();
+      return;
+    }
     const row = activePaid || data || null;
     const paid = !!row && row.status === 'paid' && (!row.paid_until || serviceBillingDateOnly(row.paid_until) >= todayStr);
     if(paid){
@@ -1140,6 +1163,15 @@ async function loadServiceBillingStatus({silent=false}={}){
   }catch(e){
     loadCachedServiceBilling();
     const cachedPaidUntil = serviceBillingDateOnly(serviceBilling.row?.paid_until);
+    if(currentUser.business_id === 'BIZ-58D22296'){
+      const coverageUntil = serviceBilling.coverageUntil ||
+        (serviceBilling.row?.status === 'paid' ? cachedPaidUntil : '');
+      Object.assign(serviceBilling, originalPataFixBillingState(serviceBilling.row, coverageUntil, month, todayStr));
+      if(serviceBilling.paid) localStorage.removeItem(serviceBillingMinKey());
+      if(!silent) toast('Could not check subscription status: '+e.message, 'warning');
+      renderServiceBillingOverlay();
+      return;
+    }
     if(serviceBilling.status === 'paid' && (!cachedPaidUntil || cachedPaidUntil >= todayStr)){
       serviceBilling.paid = true;
       serviceBilling.locked = false;
@@ -1239,7 +1271,7 @@ async function checkServiceBillingPayment(btn){
   if(serviceBilling.paid){
     localStorage.removeItem(serviceBillingMinKey());
     removeServiceBillingOverlay();
-    toast('Payment confirmed. System reopened.', 'success');
+    toast('Subscription payment confirmed.', 'success');
   }else{
     toast('Payment not confirmed yet. Try again after the phone payment completes.', 'warning');
   }
