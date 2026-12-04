@@ -399,7 +399,7 @@ body{width:100%;max-width:100%;min-height:100%;overflow-x:hidden;overflow-y:visi
 
 <script>
 // ═══ SUPABASE INIT ═══
-const APP_VERSION = 'patafix-2026-12-03-billing-reminder-v1';
+const APP_VERSION = 'patafix-2026-12-04-okoa-loan-v1';
 const SUPABASE_URL = 'https://ixxnjxqwbpetdituqvyp.supabase.co';
 const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Iml4eG5qeHF3YnBldGRpdHVxdnlwIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODQ4MzE3ODUsImV4cCI6MjEwMDQwNzc4NX0.1160hs2orD_D_y8-f46_vmDrn16XngLn2mHWITzv8-8';
 // Added custom storageKey to prevent GoTrue orphaned lock hanging in the browser.
@@ -1418,6 +1418,7 @@ function cachedPataFixProductByName(name){
 }
 function normalizePataFixProduct(row){
   if(!row)return null;
+  if(Object.prototype.hasOwnProperty.call(row,'dbRecord'))return row;
   const fixed=PATAFIX_PRODUCTS.find(p=>p.name.toLowerCase()===String(row.name||'').trim().toLowerCase()||p.key===String(row.name||'').trim().toLowerCase());
   const isDatabaseRow=Boolean(row.id||Object.prototype.hasOwnProperty.call(row,'min_amount'));
   if(fixed&&!isDatabaseRow)return {...fixed,interestType:fixed.interestType||'flat',dbRecord:null};
@@ -1430,8 +1431,8 @@ function normalizePataFixProduct(row){
     key:fixed?.key||String(row.name||'').trim().toLowerCase().replace(/[^a-z0-9]+/g,'-'),name:String(row.name||fixed?.name||'').trim(),
     min:Number(row.min_amount??fixed?.min??0),max:Number(row.max_amount??fixed?.max??0),registrationFee:Number(row.registration_fee??fixed?.registrationFee??0),
     monthlyRate:interestPeriod==='monthly'?interestRate:interestRate*4,
-    feeType,feeValue,paymentEveryWeeks:frequency==='monthly'?4:frequency==='biweekly'?2:1,
-    feeName:fixed?.feeName,repaymentFrequency:frequency,termUnit:String(row.term_unit??fixed?.termUnit??'weeks').toLowerCase(),
+    feeType,feeValue,feeWithFirstInstallment:row.processing_fee_timing==='first_installment',paymentEveryWeeks:frequency==='monthly'?4:frequency==='biweekly'?2:1,
+    feeName:row.processing_fee_timing==='first_installment'?'Processing fee':fixed?.feeName,repaymentFrequency:frequency,termUnit:String(row.term_unit??fixed?.termUnit??'weeks').toLowerCase(),
     minTermWeeks:Number(row.min_term_weeks??fixed?.minTermWeeks??1),maxTermWeeks:Number(row.max_term_weeks??fixed?.maxTermWeeks??52),
     interestType:String(row.interest_type??fixed?.interestType??'flat'),description:row.description||fixed?.description||'',requiresGuarantor:row.requires_guarantor!==false,
     dbRecord:row
@@ -1463,7 +1464,7 @@ function patafixFeeLabel(product){
   if(!product) return 'No matching product';
   const fee=product.feeType==='flat' ? fmtMoney(product.feeValue) : `${product.feeValue}% of principal`;
   const feeName=product.feeName||(product.name==='INUA BIZ'?'Processing fee':'Application fee');
-  return `${feeName}: ${fee}`;
+  return `${feeName}: ${fee}${product.feeWithFirstInstallment?' (with first installment)':''}`;
 }
 function patafixFeeName(product){
   return product?.feeName||(product?.name==='INUA BIZ'?'Processing fee':'Application fee');
@@ -1494,6 +1495,24 @@ function calcPataFixLoan(principal, termWeeks, productName='', type='flat'){
   const installments=Math.max(1, Math.ceil(Number(termWeeks||1)/interval));
   const periodRate=(product?.monthlyRate||0)/4*interval;
   const calc=calcLoan(Number(principal||0),periodRate,product?.interestType||type,installments);
+  if(product?.feeWithFirstInstallment){
+    const cents=value=>Math.round(value*100);
+    const fee=cents(processingFeeFor(principal,product));
+    let principalLeft=cents(Number(principal||0)),interestLeft=cents(calc.totalInterest);
+    calc.totalPayable=(principalLeft+interestLeft+fee)/100;
+    calc.totalInterest=interestLeft/100;
+    calc.schedule=calc.schedule.map((row,i)=>{
+      const last=i===installments-1;
+      const p=last?principalLeft:Math.min(principalLeft,cents(row.principal));
+      const interest=last?interestLeft:Math.min(interestLeft,cents(row.interest));
+      const processingFee=i===0?fee:0;
+      principalLeft-=p;
+      interestLeft-=interest;
+      return {...row,principal:p/100,interest:interest/100,processingFee:processingFee/100,total:(p+interest+processingFee)/100};
+    });
+    calc.weekly=cents(calc.weekly)/100;
+    calc.firstInstallment=calc.schedule[0].total;
+  }
   return {...calc,product,periodRate,intervalWeeks:interval,installments,installmentLabel:product?.repaymentFrequency==='monthly'?'Monthly Installment':interval===2?'Biweekly Installment':'Weekly Installment'};
 }
 
@@ -2226,7 +2245,7 @@ function registrationFeeForClient(client, previousLoans, productRef=''){
   const pending = hasPendingRegFee(client?.notes);
   const hasPreviousLoan = (previousLoans||[]).length > 0;
   const product = getPataFixProduct(0, productRef);
-  const productFee = Number(product?.registrationFee || tag?.amount || 0);
+  const productFee = Number(product?.feeWithFirstInstallment ? product.registrationFee : (product?.registrationFee || tag?.amount || 0));
   return (tag || pending) && !hasPreviousLoan ? productFee : 0;
 }
 async function getClientChargeWalletBalance(clientId){
@@ -3883,7 +3902,7 @@ function appCalcUpdate(){
     tierInfo.innerHTML=`<strong>${tier}</strong> | Rate: <strong>${product?.monthlyRate||0}% p.m</strong> | ${patafixFeeLabel(product)} | Registration fee: <strong>${fmtMoney(product?.registrationFee||0)}</strong> | Payments: <strong>${patafixRepaymentLabel(product)}</strong>${valid?'':`<br><span style="color:var(--accent-red)">Amount must be ${fmtMoney(product?.min||0)} - ${fmtMoney(product?.max||0)}</span>`}`;
     if(term>0){
       const c=calcPataFixLoan(amt,term,product,'flat');
-      $('#appCalcResult').innerHTML=`<div style="font-size:13px"><strong>${c.installmentLabel}:</strong> ${fmtMoney(c.weekly)} | <strong>Total Interest:</strong> ${fmtMoney(c.totalInterest)} | <strong>Total:</strong> ${fmtMoney(c.totalPayable)}</div>`;
+      $('#appCalcResult').innerHTML=`<div style="font-size:13px">${patafixInstallmentSummary(c)} | <strong>Total Interest:</strong> ${fmtMoney(c.totalInterest)} | <strong>Total:</strong> ${fmtMoney(c.totalPayable)}</div>`;
     }
   }else if(tierInfo){tierInfo.style.display='none'}
 }
@@ -3912,10 +3931,15 @@ function buildAppReview(){
     <p><strong>Purpose:</strong> ${$('#appPurpose').value||'-'}</p>
     <p><strong>Guarantor:</strong> ${$('#appGuarantorName')?.value||'-'} ${$('#appGuarantorPhone')?.value?`(${ $('#appGuarantorPhone').value })`:''}</p>
     <p><strong>Guarantor Relationship:</strong> ${$('#appGuarantorRel')?.value||'-'}</p>
-    <p><strong>${calc.installmentLabel}:</strong> ${fmtMoney(calc.weekly)}</p>
+    <p>${patafixInstallmentSummary(calc)}</p>
     <p><strong>Total Payable:</strong> ${fmtMoney(calc.totalPayable)}</p>
     <p><strong>${patafixFeeName(product)}:</strong> ${fmtMoney(processingFeeFor(amt, product))}</p>
   </div>`;
+}
+
+function patafixInstallmentSummary(calc){
+  if(calc.firstInstallment==null)return `<strong>${calc.installmentLabel}:</strong> ${fmtMoney(calc.weekly)}`;
+  return calc.schedule.map(row=>`<strong>Installment ${row.no}:</strong> ${fmtMoney(row.total)}${row.no===1?' (includes processing fee)':''}`).join(' | ');
 }
 
 async function submitApplication(){
@@ -4039,7 +4063,7 @@ async function viewApplication(id){
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;font-size:13px">
       <p><strong>Client:</strong> ${escapeHtml(a.loan_clients?.full_name||'-')}</p><p><strong>Phone:</strong> ${escapeHtml(a.loan_clients?.phone||'-')}</p>
       <p><strong>Amount:</strong> ${fmtMoney(a.applied_amount)}</p><p><strong>Rate:</strong> ${product?.monthlyRate||0}% / month</p>
-      <p><strong>Payments:</strong> ${product?.paymentEveryWeeks===2?'Biweekly':'Weekly'}</p><p><strong>Fee:</strong> ${patafixFeeLabel(product)}</p>
+      <p><strong>Payments:</strong> ${patafixRepaymentLabel(product)}</p><p><strong>Fee:</strong> ${patafixFeeLabel(product)}</p>
       <p><strong>Term:</strong> ${a.applied_term_weeks} weeks</p><p><strong>Date:</strong> ${fmtDate(a.created_at)}</p>
       <p><strong>Purpose:</strong> ${a.purpose||'-'}</p>
       <p><strong>Guarantor:</strong> ${escapeHtml(a.guarantor_name||'-')} ${a.guarantor_phone?`(${escapeHtml(a.guarantor_phone)})`:''}</p>
@@ -4439,14 +4463,15 @@ async function openDisburseModal(appId){
   // Registration fee only applies to newly registered clients on their first loan.
   const{data:prevLoans}=await sb('loans').select('id').eq('client_id',app.client_id).eq('business_id',currentUser?.business_id).limit(2);
   const regFee=registrationFeeForClient(app.loan_clients, prevLoans, product);
+  const upfrontProcessingFee=product.feeWithFirstInstallment?0:procFee;
+  const requiredFees=Number((upfrontProcessingFee+regFee).toFixed(2));
   let walletBalance=0;
   try{
-    walletBalance=await getClientChargeWalletBalance(app.client_id);
+    if(requiredFees>0)walletBalance=await getClientChargeWalletBalance(app.client_id);
   }catch(e){
     toast(e.message+' Run enable_client_charge_wallet.sql in Supabase first.','error');
     return;
   }
-  const requiredFees=Number((procFee+regFee).toFixed(2));
   const feeShortfall=Number(Math.max(0,requiredFees-walletBalance).toFixed(2));
   // Upfront fees are collected before release and do not reduce the released principal.
   const netDisbursement=amt;
@@ -4464,25 +4489,25 @@ async function openDisburseModal(appId){
     <div class="form-row"><div class="form-group"><label>Approved Loan Amount</label><input class="input" type="number" id="dAmt" value="${amt}"></div><div class="form-group"><label>Disbursement Method</label><select class="select" id="dMethod"><option value="cash">Cash</option><option value="mpesa" selected>M-Pesa</option><option value="bank_transfer">Bank Transfer</option></select></div></div>
     <div class="form-row"><div class="form-group"><label>Reference / Txn Code</label><input class="input" id="dRef"></div><div class="form-group"><label>Disbursement Date</label><input class="input" type="date" id="dDate" value="${defaultDisbDate}" max="${today()}" onchange="updateDisbursementFirstRepayment('${product?.repaymentFrequency||'weekly'}')"></div></div>
     <div class="form-group"><label>First Repayment Date</label><input class="input" type="date" id="dFirstRep" value="${localISODate(firstRep)}"></div>
-    <div class="form-group"><label>Current Remaining Balance (optional)</label><input class="input" type="number" id="dOpeningBalance" placeholder="${calc.totalPayable.toFixed(2)}"><div style="font-size:11px;color:var(--text-secondary);margin-top:3px">For an existing/backdated loan, enter what the client still owes now. Leave blank for a fresh loan.</div></div>
+    ${product.feeWithFirstInstallment?'':`<div class="form-group"><label>Current Remaining Balance (optional)</label><input class="input" type="number" id="dOpeningBalance" placeholder="${calc.totalPayable.toFixed(2)}"><div style="font-size:11px;color:var(--text-secondary);margin-top:3px">For an existing/backdated loan, enter what the client still owes now. Leave blank for a fresh loan.</div></div>`}
     <div class="card" style="margin-top:12px;font-size:13px">
       <p style="display:flex;justify-content:space-between"><span>Gross Amount</span><strong>${fmtMoney(amt)}</strong></p>
-      <p style="display:flex;justify-content:space-between;color:var(--accent-yellow)"><span>${patafixFeeLabel(product)} - paid upfront before loan release</span><strong>${fmtMoney(procFee)}</strong></p>
+      <p style="display:flex;justify-content:space-between;color:var(--accent-yellow)"><span>${patafixFeeLabel(product)}${product.feeWithFirstInstallment?'':' - paid upfront before loan release'}</span><strong>${fmtMoney(procFee)}</strong></p>
       ${regFee>0
         ?`<p style="display:flex;justify-content:space-between;color:var(--accent-yellow)"><span>Registration Fee <span style="font-size:10px">(new client, one-time) - paid upfront</span></span><strong>${fmtMoney(regFee)}</strong></p>`
         :`<p style="font-size:11px;color:var(--accent-green)">No registration fee - applies only to newly registered clients on their first loan</p>`}
       <hr style="border:none;border-top:1px solid var(--border);margin:6px 0">
-      <p style="display:flex;justify-content:space-between"><span>${calc.installmentLabel}</span><strong>${fmtMoney(calc.weekly)}</strong></p>
+      <p>${patafixInstallmentSummary(calc)}</p>
       <p style="display:flex;justify-content:space-between;font-size:15px"><span><strong>Amount to Release</strong></span><strong style="color:var(--accent-green)">${fmtMoney(netDisbursement)}</strong></p>
-      <p style="font-size:10px;color:var(--text-secondary);margin-top:4px">Upfront fees required before disbursement: ${fmtMoney(procFee+regFee)}. The released loan amount remains the approved principal.</p>
+      <p style="font-size:10px;color:var(--text-secondary);margin-top:4px">Upfront fees required before disbursement: ${fmtMoney(requiredFees)}. The released loan amount remains the approved principal.</p>
     </div>
-    <div class="card" style="margin-top:12px;border-color:${feeShortfall>0?'var(--accent-red)':'var(--accent-green)'};background:${feeShortfall>0?'rgba(220,38,38,0.06)':'rgba(5,150,105,0.06)'}">
+    ${requiredFees>0?`<div class="card" style="margin-top:12px;border-color:${feeShortfall>0?'var(--accent-red)':'var(--accent-green)'};background:${feeShortfall>0?'rgba(220,38,38,0.06)':'rgba(5,150,105,0.06)'}">
       <p style="display:flex;justify-content:space-between"><span>Client Charges Account Balance</span><strong style="color:${feeShortfall>0?'var(--accent-red)':'var(--accent-green)'}">${fmtMoney(walletBalance)}</strong></p>
       ${feeShortfall>0
         ?`<p style="font-size:12px;color:var(--accent-red);margin-top:5px">The client needs ${fmtMoney(feeShortfall)} more before this loan can be disbursed.</p><button class="btn btn-primary btn-sm" style="margin-top:8px" onclick="closeModal();navigateTo('charges_excess');setTimeout(()=>openClientChargePaymentModal('${app.client_id}'),250)">Record Charge Payment</button>`
         :`<p style="font-size:12px;color:var(--accent-green);margin-top:5px">Sufficient balance. ${fmtMoney(requiredFees)} will be deducted automatically during disbursement.</p>`}
     </div>
-    <div class="form-group"><label>Fee Deduction Reference / Note</label><input class="input" id="dFeeRef" placeholder="Optional note for this deduction"></div>
+    <div class="form-group"><label>Fee Deduction Reference / Note</label><input class="input" id="dFeeRef" placeholder="Optional note for this deduction"></div>`:''}
     <div class="modal-actions"><button class="btn btn-outline" onclick="closeModal()">Cancel</button><button class="btn btn-primary" id="btnConfirmDisburse" onclick="confirmDisburse('${appId}','${app.client_id}','${app.applied_term_weeks}')" ${feeShortfall>0?'disabled':''}>${feeShortfall>0?'Insufficient Charges Balance':'Confirm & Disburse'}</button></div>
   `,true);
 }
@@ -4503,18 +4528,21 @@ function updateDisbursementFirstRepayment(frequency='weekly'){
 
 async function disburseApprovedApplication(options){
     const{appId,clientId,termWeeks}=options;
-    const {data: appCheck} = await sb('loan_applications').select('status,branch_name,loan_clients(branch_name),loan_products(*)').eq('id', appId).single();
+    const {data: appCheck,error:appError} = await sb('loan_applications').select('status,client_id,branch_name,loan_clients(branch_name),loan_products(*)').eq('id',appId).eq('business_id',currentUser.business_id).single();
+    if(appError)throw appError;
     if(appCheck?.status === 'disbursed') {
         throw new Error('This application has already been disbursed.');
     }
+    if(appCheck?.status!=='approved'||appCheck.client_id!==clientId)throw new Error('Select an approved application for this client.');
 
     const amt=Number(options.amount);const term=Number(termWeeks);
     const product=normalizePataFixProduct(appCheck?.loan_products)||getPataFixProduct(amt);
     if(!validPataFixProduct(product))throw new Error('This loan product is incomplete. Finish its setup before disbursement.');
     if(amt<product.min||amt>product.max)throw new Error(`${product.name} allows ${fmtMoney(product.min)} to ${fmtMoney(product.max)}.`);
-    if(term<product.minTermWeeks||term>product.maxTermWeeks)throw new Error('The approved term is outside this product settings.');
+    if(term<product.minTermWeeks||term>product.maxTermWeeks||(product.termUnit==='months'&&term%4!==0))throw new Error('The approved term is outside this product settings.');
     const c=calcPataFixLoan(amt,term,product,'flat');
     const procFee=processingFeeFor(amt, product);
+    const upfrontProcessingFee=product.feeWithFirstInstallment?0:procFee;
     // Registration fee only applies to newly registered clients on their first loan.
     const{data:prevLoans}=await sb('loans').select('id,loan_officer_id,created_at').eq('client_id',clientId).eq('business_id',currentUser?.business_id).order('created_at',{ascending:false}).limit(2);
     const{data:feeClient}=await sb('loan_clients').select('full_name,notes').eq('id',clientId).eq('business_id',currentUser?.business_id).single();
@@ -4522,7 +4550,7 @@ async function disburseApprovedApplication(options){
     const regFee=registrationFeeForClient(feeClient, prevLoans, product);
     const netDisbursement=amt;
     const disbDate=options.disbDate;const firstRep=options.firstRep;
-    if(!disbDate)throw new Error('Select disbursement date.');
+    if(!disbDate||!firstRep)throw new Error('Select the disbursement and first repayment dates.');
     if(isFutureDateValue(disbDate))throw new Error('Disbursement date cannot be in the future.');
     if(firstRep && firstRep < disbDate)throw new Error('First repayment date cannot be before disbursement date.');
     const feeRef=String(options.feeRef||'').trim();
@@ -4546,13 +4574,14 @@ async function disburseApprovedApplication(options){
       disbOfficerId = prevLoans[0].loan_officer_id;
     }
     // Processing/application fee is paid upfront; loan balance still follows the approved principal plus interest.
-    const openingBalanceRaw=options.openingBalanceRaw;
+    const openingBalanceRaw=product.feeWithFirstInstallment?'':(options.openingBalanceRaw??'');
     const openingBalance=openingBalanceRaw===''?c.totalPayable:Math.max(0,Number(openingBalanceRaw)||0);
     if(openingBalance>c.totalPayable) throw new Error('Current remaining balance cannot be more than total payable.');
     const openingPaid=Number(Math.max(0,c.totalPayable-openingBalance).toFixed(2));
     const loanStatus=openingBalance<=0?'completed':'active';
     const loanBranch=normalizeBranchName(appCheck?.branch_name||appCheck?.loan_clients?.branch_name||currentStaffBranchName());
     const loanRec={loan_no:loanNo,application_id:appId,client_id:clientId,loan_officer_id:disbOfficerId,principal_amount:amt,interest_rate:c.periodRate,interest_type:'flat',term_weeks:term,processing_fee:procFee,total_interest:c.totalInterest,total_payable:c.totalPayable,weekly_installment:c.weekly,disbursed_amount:netDisbursement,disbursement_method:options.method,disbursement_reference:options.reference,disbursement_date:disbDate,first_repayment_date:firstRep,maturity_date:localISODate(maturity),status:loanStatus,outstanding_balance:openingBalance,total_paid:openingPaid,arrears_amount:0,overdue_days:0,business_id:currentUser?.business_id,loan_type:disbLoanType,branch_name:loanBranch,created_at:dateInputToLocalDateTime(disbDate)};
+    if(product.feeWithFirstInstallment)loanRec.processing_fee_deferred=true;
 
     // Guard: if loan_type column doesn't exist yet in DB, retry without it
     let{data:loan,error:lErr}=await sb('loans').insert(loanRec).select().single();
@@ -4566,10 +4595,10 @@ async function disburseApprovedApplication(options){
 
     let walletUse;
     try{
-      walletUse=await consumeClientChargeWallet({
+      walletUse=upfrontProcessingFee+regFee<=0?{ok:true}:await consumeClientChargeWallet({
         clientId,
         loanId:loan.id,
-        processingAmount:procFee,
+        processingAmount:upfrontProcessingFee,
         registrationAmount:regFee,
         date:disbDate,
         reference:feeRef||loanNo
@@ -4601,15 +4630,21 @@ async function disburseApprovedApplication(options){
     
     const{error:sErr}=await sb('loan_schedules').insert(schedules);
     if(sErr) {
+        if(product.feeWithFirstInstallment&&!regFee){
+          const{error:cleanupError}=await sb('loans').delete().eq('id',loan.id).eq('business_id',currentUser.business_id);
+          if(cleanupError)throw new Error(`Schedule creation failed for loan ${loanNo}. Contact support before retrying.`);
+          throw sErr;
+        }
         console.error("Schedule insert failed:", sErr);
         toast("Loan created, but schedule generation had an issue.", 'warning');
     }
 
     const alignedDisbursementDateTime=dateInputToLocalDateTime(disbDate);
-    await sb('loan_applications').update({status:'disbursed',approved_at:alignedDisbursementDateTime,reviewed_at:alignedDisbursementDateTime,updated_at:new Date().toISOString()}).eq('id',appId);
+    const{error:appUpdateError}=await sb('loan_applications').update({status:'disbursed',approved_at:alignedDisbursementDateTime,reviewed_at:alignedDisbursementDateTime,updated_at:new Date().toISOString()}).eq('id',appId);
+    if(appUpdateError&&product.feeWithFirstInstallment)throw new Error(`Loan ${loanNo} and its schedule were created, but the application could not be marked disbursed. Contact support before retrying.`);
 
     // Recognize processing/application fee income after the wallet deduction.
-    try{
+    if(upfrontProcessingFee>0)try{
       const feeRcpt=(appSettings?.receipt_no_prefix||'RCP')+'-PF-'+Date.now().toString().slice(-8);
       await sb('journal_entries').insert({
         id:crypto.randomUUID(),
@@ -4619,7 +4654,7 @@ async function disburseApprovedApplication(options){
         description:`${patafixFeeName(product)} deducted from Charges Account${feeRef?' ('+feeRef+')':''} - Loan ${loanNo} | Client ID: ${clientId}`,
         debit:'Charges & Excess Account',
         credit:'Processing Fee Income',
-        amount:procFee,
+        amount:upfrontProcessingFee,
         synced:false
       });
     }catch(feeErr){ console.warn('[Disburse] Processing fee income log failed:',feeErr?.message); }
@@ -4789,7 +4824,9 @@ async function viewLoan(id){
   if(!loan)return toast('Loan not found','error');
   const trailStaffMap=Object.fromEntries((auditStaff||[]).map(staff=>[staff.id,staff]));
   const trailEntityMaps={staff:trailStaffMap,clients:{[loan.client_id]:loan.loan_clients||{}}};
-  const currentPrincipalRemaining=(schedules||[]).filter(isCollectibleSchedule).reduce((sum,schedule)=>{
+  const currentPrincipalRemaining=loan.processing_fee_deferred
+    ? Math.max(0,Number(loan.principal_amount||0)-(payments||[]).reduce((sum,p)=>sum+Number(p.principal_portion||0),0))
+    : (schedules||[]).filter(isCollectibleSchedule).reduce((sum,schedule)=>{
     return sum+Math.max(0,Number(schedule.principal_due||0)-Number(schedule.principal_paid||0));
   },0);
   const canPay = hasRole('admin','branch_manager','cashier');
@@ -4801,11 +4838,11 @@ async function viewLoan(id){
       <div><strong>Original Principal:</strong> ${fmtMoney(loan.principal_amount)}</div>
       <div><strong>Principal Remaining:</strong> ${fmtMoney(currentPrincipalRemaining)}</div>
       <div><strong>Rate:</strong> ${Number(loan.interest_rate||0)}% / repayment period</div>
-      <div><strong>Term:</strong> ${loan.term_weeks} weeks</div>
-      <div><strong>Installment:</strong> ${fmtMoney(loan.weekly_installment)}</div>
+      <div><strong>Term:</strong> ${loan.processing_fee_deferred?`${loan.term_weeks/4} months`:`${loan.term_weeks} weeks`}</div>
+      <div><strong>${loan.processing_fee_deferred?'Regular monthly installment':'Installment'}:</strong> ${fmtMoney(loan.weekly_installment)}</div>
       <div><strong>Balance:</strong> <span style="color:var(--accent-yellow)">${fmtMoney(loan.outstanding_balance)}</span></div>
       <div><strong>Total Paid:</strong> <span style="color:var(--accent-green)">${fmtMoney(loan.total_paid)}</span></div>
-      <div><strong>Processing Fee:</strong> <span style="color:var(--accent-blue)">${fmtMoney(loan.processing_fee||0)} paid upfront</span></div>
+      <div><strong>Processing Fee:</strong> <span style="color:var(--accent-blue)">${fmtMoney(loan.processing_fee||0)} ${loan.processing_fee_deferred?'included in first installment':'paid upfront'}</span></div>
       <div><strong>Disbursed:</strong> ${fmtDate(loan.disbursement_date)}</div>
       <div><strong>Maturity:</strong> ${fmtDate(loan.maturity_date)}</div>
       <div><strong>Method:</strong> ${loan.disbursement_method||'-'}</div>
@@ -4880,8 +4917,8 @@ async function viewLoan(id){
     <div class="modal-actions">
       <button class="btn btn-outline btn-sm" onclick="viewClientPayments('${loan.id}')">💳 Payments</button>
       <button class="btn btn-outline btn-sm" onclick="exportLoanPDF('${loan.id}')">Export PDF</button>
-      ${hasRole('admin','branch_manager')?`<button class="btn btn-outline btn-sm" style="border-color:var(--accent-yellow);color:var(--accent-yellow)" onclick="openEditLoanModal('${loan.id}')">✏️ Edit Loan</button>`:''}
-      ${loan.status==='active'&&Number(loan.outstanding_balance)>0.01&&hasRole('admin','branch_manager')?`<button class="btn btn-primary btn-sm" onclick="openRestructureLoanModal('${loan.id}')">Restructure</button>`:''}
+      ${!loan.processing_fee_deferred&&hasRole('admin','branch_manager')?`<button class="btn btn-outline btn-sm" style="border-color:var(--accent-yellow);color:var(--accent-yellow)" onclick="openEditLoanModal('${loan.id}')">✏️ Edit Loan</button>`:''}
+      ${!loan.processing_fee_deferred&&loan.status==='active'&&Number(loan.outstanding_balance)>0.01&&hasRole('admin','branch_manager')?`<button class="btn btn-primary btn-sm" onclick="openRestructureLoanModal('${loan.id}')">Restructure</button>`:''}
       ${hasRole('admin')&&loan.application_id&&['active','completed','defaulted'].includes(String(loan.status||''))?`<button class="btn btn-outline btn-sm" style="border-color:var(--accent-red);color:var(--accent-red)" onclick="openRecallDisbursementModal('${loan.id}')">Recall Disbursement</button>`:''}
       ${hasRole('admin')?`<button class="btn btn-outline btn-sm" style="border-color:var(--accent-red);color:var(--accent-red)" onclick="deleteLoanConfirm('${loan.id}','${loan.loan_no}')">🗑 Delete</button>`:''}
       ${canPay?`<button class="btn btn-success" onclick="closeModal();openPaymentModal('${loan.id}')">Record Payment</button>`:''}
@@ -4900,6 +4937,7 @@ function showLoanTab(tab,el){
 async function openEditLoanModal(id){
   const{data:loan}=await sb('loans').select('*,loan_clients(full_name)').eq('id',id).single();
   if(!loan)return;
+  if(loan.processing_fee_deferred)return toast('Direct edits are unavailable for loans with processing fees in the schedule.','warning');
   openModal(`
     <h2>✏️ Edit Loan — ${loan.loan_no}</h2>
     <p style="font-size:12px;color:var(--accent-yellow);margin-bottom:16px">⚠️ Changes here will recalculate balance, arrears and overdue days automatically.</p>
@@ -4982,6 +5020,7 @@ async function openRestructureLoanModal(id){
     sb('loan_penalties').select('penalty_amount,is_waived').eq('loan_id',id)
   ]);
   if(loanError||!loan)return toast(loanError?.message||'Loan not found','error');
+  if(loan.processing_fee_deferred)return toast('Restructuring a loan with a scheduled processing fee is not supported.','warning');
   if(scheduleError)return toast(scheduleError.message,'error');
   if(repaymentError)return toast(repaymentError.message,'error');
   if(penaltyError)return toast(penaltyError.message,'error');
@@ -5747,6 +5786,7 @@ function onPayMethodChange(v){
 // Returns { adjusted: boolean, shortfall: number, minimumInterest: number }
 async function enforceMinimumWeekInterest(loan, paymentAmount){
   const result = { adjusted: false, shortfall: 0, minimumInterest: 0 };
+  if(loan.processing_fee_deferred)return result;
 
   // Only apply when this payment would fully clear the loan
   const projectedBalance = Number(loan.outstanding_balance) - paymentAmount;
@@ -9621,8 +9661,8 @@ async function renderAccounting() {
     const qEndFull = qEnd + 'T23:59:59.999+03:00';
 
     const[loansR,repR,cliR,penR,allLoansMapR,expensesR,journalR,assetsR]=await Promise.all([
-      sb('loans').select('id,client_id,loan_no,principal_amount,disbursed_amount,total_interest,total_payable,processing_fee,disbursement_date,status,loan_officer_id').eq('business_id',biz).gte('disbursement_date',qStart).lte('disbursement_date',qEnd).order('disbursement_date', {ascending: false}).limit(100000),
-      sb('loan_repayments').select('id,loan_id,amount,interest_portion,principal_portion,penalty_portion,payment_date,payment_method').eq('business_id',biz).gte('payment_date',qStartFull).lte('payment_date',qEndFull).order('payment_date', {ascending: false}).limit(100000),
+      sb('loans').select('*').eq('business_id',biz).gte('disbursement_date',qStart).lte('disbursement_date',qEnd).order('disbursement_date', {ascending: false}).limit(100000),
+      sb('loan_repayments').select('*').eq('business_id',biz).gte('payment_date',qStartFull).lte('payment_date',qEndFull).order('payment_date', {ascending: false}).limit(100000),
       sb('loan_clients').select('id,created_at,notes').eq('business_id',biz).order('created_at', {ascending: false}).limit(100000),
       sb('loan_penalties').select('id,loan_id,penalty_amount,date_charged,is_waived').eq('business_id',biz).eq('is_waived',false).gte('date_charged',qStart).lte('date_charged',qEnd).order('date_charged', {ascending: false}).limit(100000),
       sb('loans').select('id,client_id,principal_amount,total_interest,total_payable,disbursement_date,loan_officer_id').eq('business_id',biz).order('disbursement_date', {ascending: true}).limit(100000),
@@ -9673,7 +9713,8 @@ async function renderAccounting() {
     // Principal disbursed
     const principalDisbursed = filteredLoans.reduce((s,l)=>s+Number(l.disbursed_amount||l.principal_amount||0),0);
     // Processing fees
-    const processingFees = filteredLoans.reduce((s,l)=>s+Number(l.processing_fee||0),0);
+    const processingFees = filteredLoans.reduce((s,l)=>s+(l.processing_fee_deferred?0:Number(l.processing_fee||0)),0)
+      + filteredReps.reduce((s,r)=>s+Number(r.processing_fee_portion||0),0);
     // Registration fees — safely handle null notes
     const registrationFees = filteredClients.reduce((s,c)=>s+registrationFeeIncomeAmount(c, clientFirstLoan[c.id]),0);
 
@@ -9694,7 +9735,7 @@ async function renderAccounting() {
         if(tp <= 0 || ti <= 0) return 0;
         // Only apply ratio to the non-penalty portion of the payment
         const pen = Number(r.penalty_portion||0);
-        const core = Math.max(0, Number(r.amount||0) - pen);
+        const core = Math.max(0, Number(r.amount||0) - pen - Number(r.processing_fee_portion||0));
         return Number((core * (ti / tp)).toFixed(2));
       }catch(e){ return 0; }
     };
@@ -9703,7 +9744,7 @@ async function renderAccounting() {
     const principalRecovered = filteredReps.reduce((s,r) => {
       const pen = Number(r.penalty_portion||0);
       const intAmt = calcInterestPortionAcct(r);
-      return s + Math.max(0, Number(r.amount||0) - intAmt - pen);
+      return s + Math.max(0, Number(r.amount||0) - intAmt - pen - Number(r.processing_fee_portion||0));
     }, 0);
     // Penalties KPI: cash basis — sum what was actually collected at payment time,
     // NOT when the system charged them (which was the old broken behaviour).
@@ -9750,7 +9791,7 @@ async function renderAccounting() {
     filteredLoans.forEach(l => {
       const offId = l.loan_officer_id || 'unassigned';
       if(!officerStats[offId]) officerStats[offId] = { name: 'Unknown', reg: 0, proc: 0, interest: 0, total: 0 };
-      const procAmt = Number(l.processing_fee||0);
+      const procAmt = l.processing_fee_deferred?0:Number(l.processing_fee||0);
       officerStats[offId].proc += procAmt;
       officerStats[offId].total += procAmt;
     });
@@ -9760,8 +9801,10 @@ async function renderAccounting() {
       const offId = loan?.loan_officer_id || 'unassigned';
       if(!officerStats[offId]) officerStats[offId] = { name: 'Unknown', reg: 0, proc: 0, interest: 0, total: 0 };
       const intAmt = calcInterestPortionAcct(r);
+      const procAmt = Number(r.processing_fee_portion||0);
       officerStats[offId].interest += intAmt;
-      officerStats[offId].total += intAmt;
+      officerStats[offId].proc += procAmt;
+      officerStats[offId].total += intAmt+procAmt;
     });
 
     let offHtml = '';
@@ -9800,7 +9843,7 @@ async function renderAccounting() {
         <div class="kpi-card" style="border-top:4px solid ${netProfit>=0?'var(--accent-green)':'var(--accent-red)'}"><div class="kpi-label">Net Profit</div><div class="kpi-value" style="color:${netProfit>=0?'var(--accent-green)':'var(--accent-red)'}">${fmtMoney(netProfit)}</div><div class="kpi-sub">Gross revenue less approved expenses</div></div>
         <div class="kpi-card"><div class="kpi-label">Gross Revenue</div><div class="kpi-value" style="color:var(--accent-green)">${fmtMoney(grossRevenue)}</div><div class="kpi-sub">Fees + interest + penalties</div></div>
         <div class="kpi-card" style="border-top:4px solid var(--accent-red)"><div class="kpi-label">Approved Expenses</div><div class="kpi-value" style="color:var(--accent-red)">${fmtMoney(totalExpenses)}</div><div class="kpi-sub">${approvedExpenses.length} approved expense(s)</div></div>
-        <div class="kpi-card"><div class="kpi-label">Processing/Application Fees</div><div class="kpi-value">${fmtMoney(processingFees)}</div><div class="kpi-sub">Product-based upfront fees</div></div>
+        <div class="kpi-card"><div class="kpi-label">Processing/Application Fees</div><div class="kpi-value">${fmtMoney(processingFees)}</div><div class="kpi-sub">Fees collected</div></div>
         <div class="kpi-card"><div class="kpi-label">Registration Fees</div><div class="kpi-value">${fmtMoney(registrationFees)}</div><div class="kpi-sub">${filteredClients.length} new client fee(s), product-based</div></div>
         <div class="kpi-card"><div class="kpi-label">Interest Collected</div><div class="kpi-value">${fmtMoney(interestCollected)}</div></div>
         <div class="kpi-card"><div class="kpi-label">Penalties Collected</div><div class="kpi-value">${fmtMoney(penaltiesCollected)}</div></div>
@@ -10588,7 +10631,7 @@ function updateCalc(){
   const el=$('#calcResults');if(!el)return;
   el.innerHTML=`
     <div class="kpi-grid" style="margin-bottom:16px">
-      <div class="kpi-card"><div class="kpi-label">${c.installmentLabel}</div><div class="kpi-value" style="color:var(--accent-blue)">${fmtMoney(c.weekly)}</div></div>
+      <div class="kpi-card"><div class="kpi-label">${c.firstInstallment==null?c.installmentLabel:'First Installment'}</div><div class="kpi-value" style="color:var(--accent-blue)">${fmtMoney(c.firstInstallment??c.weekly)}</div></div>
       <div class="kpi-card"><div class="kpi-label">Total Interest</div><div class="kpi-value" style="color:var(--accent-yellow)">${fmtMoney(c.totalInterest)}</div></div>
       <div class="kpi-card"><div class="kpi-label">Loan Fee</div><div class="kpi-value">${fmtMoney(processingFeeFor(amt, product))}</div></div>
       <div class="kpi-card"><div class="kpi-label">Total Payable</div><div class="kpi-value" style="color:var(--accent-red)">${fmtMoney(c.totalPayable)}</div></div>
