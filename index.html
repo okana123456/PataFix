@@ -115,7 +115,9 @@ a{color:var(--accent-blue);text-decoration:none}
 .kpi-card{background:var(--bg-card);border:1px solid var(--border);border-radius:var(--radius);padding:10px 12px;transition:transform .15s,box-shadow .15s}
 .kpi-card:hover{transform:translateY(-1px);box-shadow:0 4px 12px rgba(0,0,0,.25)}
 .kpi-card .kpi-label{font-size:10px;color:var(--text-secondary);font-weight:600;text-transform:uppercase;letter-spacing:.4px}
-.kpi-card .kpi-value{font-size:17px;font-weight:800;margin:4px 0 2px;font-variant-numeric:tabular-nums;letter-spacing:0}
+.kpi-card .kpi-value{font-size:18px;font-weight:800;margin:4px 0 2px;font-variant-numeric:tabular-nums;letter-spacing:0;overflow-wrap:anywhere}
+td.money-figure{font-size:14px;text-align:right;font-variant-numeric:tabular-nums}
+td.money-figure.money-total{font-size:18px}
 .kpi-card .kpi-sub{font-size:10px;color:var(--text-secondary)}
 .badge{display:inline-flex;padding:2px 7px;border-radius:12px;font-size:9px;font-weight:700;text-transform:uppercase;letter-spacing:.4px}
 .badge-green{background:rgba(5,150,105,.15);color:var(--accent-green)}
@@ -231,7 +233,7 @@ body{width:100%;max-width:100%;min-height:100%;overflow-x:hidden;overflow-y:visi
 .dash-grid-3,.dash-grid-2{grid-template-columns:1fr;gap:6px}
 .kpi-card{padding:8px 10px}
 .kpi-card .kpi-label{font-size:9px}
-.kpi-card .kpi-value{font-size:15px;margin:3px 0 1px}
+.kpi-card .kpi-value{margin:3px 0 1px}
 .kpi-card .kpi-sub{font-size:9px}
 .charts-grid{grid-template-columns:1fr;gap:8px}
 .modal-overlay{padding:6px;align-items:flex-start;overflow-y:auto;overscroll-behavior-y:contain;-webkit-overflow-scrolling:touch;touch-action:pan-y}
@@ -399,7 +401,7 @@ body{width:100%;max-width:100%;min-height:100%;overflow-x:hidden;overflow-y:visi
 
 <script>
 // ═══ SUPABASE INIT ═══
-const APP_VERSION = 'patafix-2026-12-04-okoa-loan-v1';
+const APP_VERSION = 'patafix-amount-readability-v1';
 const SUPABASE_URL = 'https://ixxnjxqwbpetdituqvyp.supabase.co';
 const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Iml4eG5qeHF3YnBldGRpdHVxdnlwIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODQ4MzE3ODUsImV4cCI6MjEwMDQwNzc4NX0.1160hs2orD_D_y8-f46_vmDrn16XngLn2mHWITzv8-8';
 // Added custom storageKey to prevent GoTrue orphaned lock hanging in the browser.
@@ -1007,6 +1009,7 @@ function openModal(html,large){
   const m=$('#modalBox');
   m.className=large?'modal modal-lg':'modal';
   m.innerHTML=html;
+  enhanceMoneyFigures(m);
   $('#modalOverlay').classList.add('open');
 }
 function closeModal(){$('#modalOverlay').classList.remove('open')}
@@ -2127,7 +2130,21 @@ function resetWorkspaceScroll(){
   window.scrollTo(0,0);
 }
 
+function enhanceMoneyFigures(root){
+  const currency=/^[-+\u2212]?\s*KES\s*[-+\u2212]?\s*\d[\d,]*(?:\.\d+)?$/i;
+  root.querySelectorAll('tbody tr, tfoot tr').forEach(row=>{
+    const cells=Array.from(row.cells);
+    const isTotal=Boolean(row.closest('tfoot'))||cells.some(c=>/^totals?$/i.test(c.textContent.trim()));
+    cells.forEach(cell=>{
+      const isMoney=cell.tagName==='TD'&&currency.test(cell.textContent.trim())&&!cell.querySelector('button, input, select');
+      cell.classList.toggle('money-figure',isMoney);
+      cell.classList.toggle('money-total',isMoney&&isTotal);
+    });
+  });
+}
+
 function enhanceResponsiveTables(root=document){
+  enhanceMoneyFigures(root);
   root.querySelectorAll?.('.table-wrap table').forEach(table=>{
     const headers=Array.from(table.querySelectorAll('thead tr:first-child th'));
     if(!headers.length)return;
