@@ -401,7 +401,7 @@ body{width:100%;max-width:100%;min-height:100%;overflow-x:hidden;overflow-y:visi
 
 <script>
 // ═══ SUPABASE INIT ═══
-const APP_VERSION = 'patafix-custom-product-terms-v1';
+const APP_VERSION = 'patafix-approved-application-delete-v1';
 const SUPABASE_URL = 'https://ixxnjxqwbpetdituqvyp.supabase.co';
 const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Iml4eG5qeHF3YnBldGRpdHVxdnlwIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODQ4MzE3ODUsImV4cCI6MjEwMDQwNzc4NX0.1160hs2orD_D_y8-f46_vmDrn16XngLn2mHWITzv8-8';
 // Added custom storageKey to prevent GoTrue orphaned lock hanging in the browser.
@@ -3725,7 +3725,8 @@ function renderAppRows(apps){
         <button class="row-action-toggle" type="button" aria-label="Application actions" onclick="toggleRowActionMenu('${menuId}',event)">...</button>
         <div class="row-action-panel">
           <button type="button" onclick="closeRowActionMenus();viewApplication('${a.id}')">View / Photos</button>
-          ${canManage?`<button type="button" onclick="closeRowActionMenus();editApplication('${a.id}')">Edit Application</button><button type="button" class="danger" onclick="closeRowActionMenus();deleteApplication('${a.id}')">Delete Application</button>`:''}
+          ${canManage?`<button type="button" onclick="closeRowActionMenus();editApplication('${a.id}')">Edit Application</button>`:''}
+          ${canDeleteApplication(a)?`<button type="button" class="danger" onclick="closeRowActionMenus();deleteApplication('${a.id}')">Delete Application</button>`:''}
           ${canApprove?`<button type="button" class="success" onclick="closeRowActionMenus();approveApp('${a.id}')">Approve</button><button type="button" class="danger" onclick="closeRowActionMenus();rejectApp('${a.id}')">Reject</button>`:''}
         </div>
       </div>
@@ -3737,6 +3738,11 @@ function canManagePendingApplication(a){
   const appStatus=String(a?.status||'').toLowerCase();
   if(!a || ['disbursed','rejected'].includes(appStatus)) return false;
   return hasRole('admin','branch_manager') || (hasRole('loan_officer') && a.loan_officer_id === currentUser?.id);
+}
+
+function canDeleteApplication(a){
+  if(a?.status==='approved')return hasRole('admin')&&!a.loan_record?.id;
+  return canManagePendingApplication(a);
 }
 
 function closeRowActionMenus(){
@@ -4084,7 +4090,8 @@ async function viewApplication(id){
     </div>
     ${renderApplicationAssetManager(a)}
     <div class="modal-actions">
-      ${canManagePendingApplication(a)?`<button class="btn btn-outline" onclick="editApplication('${a.id}')">Edit Application</button><button class="btn btn-danger" onclick="deleteApplication('${a.id}')">Delete Application</button>`:''}
+      ${canManagePendingApplication(a)?`<button class="btn btn-outline" onclick="editApplication('${a.id}')">Edit Application</button>`:''}
+      ${canDeleteApplication(a)?`<button class="btn btn-danger" onclick="deleteApplication('${a.id}')">Delete Application</button>`:''}
       ${a.status==='approved'?`<button class="btn btn-primary" onclick="closeModal();navigateTo('disbursement')">Proceed to Disbursement</button>`:''}
       ${a.status==='submitted'&&hasRole('admin','branch_manager')?`<button class="btn btn-success" onclick="approveApp('${a.id}')">Approve</button><button class="btn btn-danger" onclick="rejectApp('${a.id}')">Reject</button>`:''}
       <button class="btn btn-outline" onclick="closeModal()">Close</button>
@@ -4136,15 +4143,24 @@ async function saveApplicationEdit(id){
 async function deleteApplication(id){
   const{data:a,error:loadError}=await sb('loan_applications').select('id,status,application_no,loan_officer_id').eq('id',id).eq('business_id',currentUser.business_id).single();
   if(loadError||!a)return toast(loadError?.message||'Application not found','error');
-  if(!canManagePendingApplication(a))return toast('Only applications not yet disbursed can be deleted','warning');
-  if(!await confirm_(`Delete application ${a.application_no||''}? This cannot be undone.`))return;
+  if(!canDeleteApplication(a))return toast('You cannot delete this application. Approved applications can only be deleted by an administrator before disbursement.','warning');
+  const caution=a.status==='approved'?' Continue only if no funds were sent to the client.':'';
+  if(!await confirm_(`Delete application ${a.application_no||''}? This cannot be undone.${caution}`))return;
   try{
-    const{error}=await sb('loan_applications').delete().eq('id',id).eq('business_id',currentUser.business_id).not('status','in','(disbursed,rejected)');
-    if(error)throw error;
-    await audit('application_deleted','loan_applications',id,a,null);
+    if(a.status==='approved'){
+      const{data:deleted,error}=await supabaseClient.rpc('patafix_delete_approved_application',{p_application_id:id});
+      if(error)throw error;
+      if(deleted!==id)throw new Error('Application deletion could not be confirmed. Refresh before retrying.');
+    }else{
+      const{data:deleted,error}=await sb('loan_applications').delete().eq('id',id).eq('business_id',currentUser.business_id).eq('status',a.status).select('id').maybeSingle();
+      if(error)throw error;
+      if(!deleted)throw new Error('Application was not deleted. Refresh and check its current status.');
+      await audit('application_deleted','loan_applications',id,a,null);
+    }
     toast('Application deleted','success');
     closeModal();
-    renderApplications(appPage);
+    if(currentSection==='disbursement')await renderDisbursement();
+    else if(currentSection==='applications')await renderApplications(1);
   }catch(e){toast(e.message||'Could not delete application','error');}
 }
 
@@ -4316,7 +4332,7 @@ function renderDisbursementRows(rows){
       <td>${isDisbursed?fmtDate(loan.disbursement_date):'-'}</td>
       <td>${isDisbursed?(loan.disbursement_method||'-'):'-'}</td>
       <td>${isDisbursed?(loan.disbursement_reference||'-'):'-'}</td>
-      <td>${isDisbursed?'<span class="badge badge-green">Done</span>':`<button class="btn btn-primary btn-sm" onclick="openDisburseModal('${a.id}')">Disburse</button>`}</td>
+      <td>${isDisbursed?'<span class="badge badge-green">Done</span>':`<button class="btn btn-primary btn-sm" onclick="openDisburseModal('${a.id}')">Disburse</button> ${a.status==='approved'&&canDeleteApplication(a)?`<div class="row-action-menu" id="disbursementActions_${a.id}"><button class="row-action-toggle" type="button" aria-label="Disbursement actions" onclick="toggleRowActionMenu('disbursementActions_${a.id}',event)">...</button><div class="row-action-panel"><button type="button" class="danger" onclick="closeRowActionMenus();deleteApplication('${a.id}')">Delete Application</button></div></div>`:''}`}</td>
     </tr>`;
   }).join('')||'<tr><td colspan="16" style="text-align:center;color:var(--text-secondary)">No disbursement records found</td></tr>';
 }
