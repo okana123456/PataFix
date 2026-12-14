@@ -400,7 +400,7 @@ body{width:100%;max-width:100%;min-height:100%;overflow-x:hidden;overflow-y:visi
 
 <script>
 // ═══ SUPABASE INIT ═══
-const APP_VERSION = 'patafix-pages-pwa-v1';
+const APP_VERSION = 'patafix-active-loan-product-v1';
 const SUPABASE_URL = 'https://ixxnjxqwbpetdituqvyp.supabase.co';
 const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Iml4eG5qeHF3YnBldGRpdHVxdnlwIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODQ4MzE3ODUsImV4cCI6MjEwMDQwNzc4NX0.1160hs2orD_D_y8-f46_vmDrn16XngLn2mHWITzv8-8';
 // Added custom storageKey to prevent GoTrue orphaned lock hanging in the browser.
@@ -4713,7 +4713,8 @@ async function renderLoans(page=1){
   try{
     await refreshPataFixLoanAging();
     await loadPataFixBranches();
-    const{data:loans}=await sb('loans').select('*,loan_clients(full_name,phone,id_number,branch_name,business_type)').eq('business_id', currentUser.business_id).order('created_at',{ascending:false});
+    const{data:loans,error:loansError}=await sb('loans').select('*,loan_clients(full_name,phone,id_number,branch_name,business_type),loan_applications(loan_products(name))').eq('business_id', currentUser.business_id).order('created_at',{ascending:false});
+    if(loansError)throw loansError;
 
     const {data:staffData}=await sb('loan_staff').select('id,name').eq('business_id', currentUser.business_id);
     window._staffMap = {};
@@ -4729,13 +4730,13 @@ async function renderLoans(page=1){
       <div class="page-header"><h1>Active Loans</h1></div>
       ${getBranchFilterHtml('loans',loans||[])}
       <div class="search-bar">
-        <input class="input" id="loanSearchInput" placeholder="Search by loan no, client name, phone or ID..." oninput="filterLoans(this.value)">
+        <input class="input" id="loanSearchInput" aria-label="Search by loan, client, phone, ID or product" placeholder="Search loans or products..." oninput="filterLoans(this.value)">
         <select class="select" id="loanStatusSelect" onchange="filterLoanStatus(this.value)"><option value="">All Status</option><option value="active">Active</option><option value="completed">Completed</option><option value="defaulted">Defaulted</option><option value="written_off">Written Off</option><option value="recalled">Recalled</option></select>
         <button class="btn btn-outline btn-sm" onclick="document.getElementById('loanSearchInput').value='';document.getElementById('loanStatusSelect').value='';showAllLoans(false)">Clear</button>
         <button class="btn btn-primary btn-sm" id="btnViewAllLoans" onclick="showAllLoans(true)">View Active Loans (${openActiveLoans.length})</button>
       </div>
       <div id="loansTableWrap" style="display:none">
-        <div class="table-wrap"><table><thead><tr><th>Loan #</th><th>Client Name</th><th>ID Number</th><th>Phone</th><th>Business Type</th><th>Officer</th><th>Type</th><th>Principal</th><th>Balance</th><th>Installment</th><th>Overdue</th><th>Status</th><th>Actions</th></tr></thead>
+        <div class="table-wrap"><table><thead><tr><th>Loan #</th><th>Client Name</th><th>ID Number</th><th>Phone</th><th>Business Type</th><th>Officer</th><th>Loan Product</th><th>Principal</th><th>Balance</th><th>Installment</th><th>Overdue</th><th>Status</th><th>Actions</th></tr></thead>
         <tbody id="loansBody"></tbody></table></div>
         <div id="loansPagination"></div>
       </div>
@@ -4765,6 +4766,10 @@ function showAllLoans(show){
   }
 }
 
+function activeLoanProductName(loan){
+  return loan.loan_applications?.loan_products?.name?.trim()||'';
+}
+
 function renderLoanRows(loans){
   return loans.map(l=>{
     const rowColor=l.overdue_days>30?'border-left:3px solid var(--accent-red)':l.overdue_days>0?'border-left:3px solid var(--accent-orange)':l.status==='active'?'border-left:3px solid var(--accent-green)':'';
@@ -4779,7 +4784,7 @@ function renderLoanRows(loans){
       <td>${l.loan_clients?.phone||'-'}</td>
       <td>${l.loan_clients?.business_type||'-'}</td>
       <td><span class="badge badge-gray" style="text-transform:capitalize">${window._staffMap?.[l.loan_officer_id]||'Unassigned'}</span></td>
-      <td>${l.loan_type==='repeat_loan'?'<span class="badge badge-purple">Repeat</span>':'<span class="badge badge-blue">New</span>'}</td>
+      <td><strong>${escapeHtml(activeLoanProductName(l)||'Not recorded')}</strong><br>${l.loan_type==='repeat_loan'?'<span class="badge badge-purple">Repeat</span>':'<span class="badge badge-blue">New</span>'}</td>
       <td>${fmtMoney(l.principal_amount)}</td><td>${fmtMoney(l.outstanding_balance)}</td>
       <td>${fmtMoney(l.weekly_installment)}</td><td>${l.overdue_days>0?`<span class="badge badge-red">${l.overdue_days}d</span>`:'-'}</td>
       <td>${statusBadge(l.status)}</td>
@@ -4809,12 +4814,12 @@ function filterLoans(q){
   let f=(cachedData.loans||[]);
   if(status) f=f.filter(l=>l.status===status&&(status!=='active'||Number(l.outstanding_balance||0)>0.01));
   if(!status) f=f.filter(l=>l.status==='active'&&Number(l.outstanding_balance||0)>0.01);
-  if(q) f=f.filter(l=>(l.loan_no||'').toLowerCase().includes(q)||(l.loan_clients?.full_name||'').toLowerCase().includes(q)||(l.loan_clients?.phone||'').toLowerCase().includes(q)||(l.loan_clients?.id_number||'').toLowerCase().includes(q));
+  if(q) f=f.filter(l=>(l.loan_no||'').toLowerCase().includes(q)||(l.loan_clients?.full_name||'').toLowerCase().includes(q)||(l.loan_clients?.phone||'').toLowerCase().includes(q)||(l.loan_clients?.id_number||'').toLowerCase().includes(q)||activeLoanProductName(l).toLowerCase().includes(q));
   if(wrap) wrap.style.display='block';
   if(hint) hint.style.display='none';
   const body=document.getElementById('loansBody');
   const pag=document.getElementById('loansPagination');
-  if(body) body.innerHTML=renderLoanRows(f)||'<tr><td colspan="9" style="text-align:center;color:var(--text-secondary)">No matching loans</td></tr>';
+  if(body) body.innerHTML=renderLoanRows(f)||'<tr><td colspan="13" style="text-align:center;color:var(--text-secondary)">No matching loans</td></tr>';
   if(pag) pag.innerHTML='';
 }
 function filterLoanStatus(v){
