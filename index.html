@@ -21,7 +21,6 @@
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/jspdf@2/dist/jspdf.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/jspdf-autotable@3/dist/jspdf.plugin.autotable.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <style>
 :root{
 --bg-dark:#27105a;--bg-card:#3d1f7a;--sidebar:#170735;--border:#7653d6;
@@ -386,7 +385,7 @@ body{width:100%;max-width:100%;min-height:100%;overflow-x:hidden;overflow-y:visi
 <label class="toggle" title="Toggle light mode"><input type="checkbox" id="themeToggle" checked onchange="toggleTheme()"><span class="toggle-slider"></span></label>
 <span style="font-size:11px;line-height:24px">Light</span>
 </div>
-<button data-install-app onclick="installPataFixApp()" style="display:none;margin-bottom:6px">Install App</button>
+<button data-install-app onclick="installPataFixApp()" style="margin-bottom:6px">Install App</button>
 <button onclick="openSwitchUserModal()" style="margin-bottom:6px">Switch User</button>
 <button onclick="handleLogout()">Logout</button>
 </div>
@@ -401,7 +400,7 @@ body{width:100%;max-width:100%;min-height:100%;overflow-x:hidden;overflow-y:visi
 
 <script>
 // ═══ SUPABASE INIT ═══
-const APP_VERSION = 'patafix-approved-application-delete-v1';
+const APP_VERSION = 'patafix-pages-pwa-v1';
 const SUPABASE_URL = 'https://ixxnjxqwbpetdituqvyp.supabase.co';
 const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Iml4eG5qeHF3YnBldGRpdHVxdnlwIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODQ4MzE3ODUsImV4cCI6MjEwMDQwNzc4NX0.1160hs2orD_D_y8-f46_vmDrn16XngLn2mHWITzv8-8';
 // Added custom storageKey to prevent GoTrue orphaned lock hanging in the browser.
@@ -11574,13 +11573,14 @@ document.addEventListener('click',e=>{
 });
 
 let pataFixInstallPrompt = null;
+const isInstalledApp=()=>window.matchMedia('(display-mode: standalone)').matches||navigator.standalone===true;
 function setInstallButtonsVisible(show){
   document.querySelectorAll('[data-install-app]').forEach(button=>button.style.display=show?'inline-flex':'none');
 }
 window.addEventListener('beforeinstallprompt',event=>{
   event.preventDefault();
   pataFixInstallPrompt=event;
-  setInstallButtonsVisible(true);
+  setInstallButtonsVisible(!isInstalledApp());
 });
 window.addEventListener('appinstalled',()=>{
   pataFixInstallPrompt=null;
@@ -11589,14 +11589,18 @@ window.addEventListener('appinstalled',()=>{
 });
 async function installPataFixApp(){
   if(!pataFixInstallPrompt){
-    toast('Use your browser menu and select Install app or Add to Home screen.','info');
+    openModal('<h2>Install app</h2><p><strong>Safari on iPhone or iPad:</strong> tap Share, then Add to Home Screen.</p><p><strong>Safari on Mac:</strong> choose File, then Add to Dock if available.</p><p><strong>Chrome or Edge:</strong> look for Install app or Add to Home screen in the browser menu. If there is no install option, bookmark this page or open it in a supported browser.</p><div class="modal-actions"><button class="btn btn-primary" onclick="closeModal()">Close</button></div>');
     return;
   }
   pataFixInstallPrompt.prompt();
   await pataFixInstallPrompt.userChoice;
   pataFixInstallPrompt=null;
-  setInstallButtonsVisible(false);
+  setInstallButtonsVisible(!isInstalledApp());
 }
+setInstallButtonsVisible(!isInstalledApp());
+window.addEventListener('pageshow',event=>{
+  if(event.persisted&&isInstalledApp())window.location.reload();
+});
 if('serviceWorker' in navigator && location.protocol.startsWith('http')){
   window.addEventListener('load',()=>navigator.serviceWorker.register('./service-worker.js').catch(error=>console.warn('App installation worker:',error)));
 }
