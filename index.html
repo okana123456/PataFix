@@ -70,6 +70,7 @@ a{color:var(--accent-blue);text-decoration:none}
 .sidebar-footer button{background:none;border:1px solid var(--border);color:var(--text-secondary);padding:4px 8px;border-radius:5px;cursor:pointer;font-size:10px;width:100%}
 .sidebar-footer button:hover{border-color:var(--accent-red);color:var(--accent-red)}
 .main-content{margin-left:180px;padding:10px 14px;min-width:0;min-height:100vh;overflow-y:auto;overscroll-behavior-y:auto;-webkit-overflow-scrolling:touch;touch-action:auto}
+@media(min-width:641px){.main-content{flex:1}}
 .page-header{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;flex-wrap:wrap;gap:8px}
 .page-header h1{font-size:16px;font-weight:800;letter-spacing:0}
 .light .sidebar{color:#f7fff9;border-right-color:#d2b84c;box-shadow:3px 0 16px rgba(15,92,74,.12)}
@@ -400,7 +401,7 @@ body{width:100%;max-width:100%;min-height:100%;overflow-x:hidden;overflow-y:visi
 
 <script>
 // ═══ SUPABASE INIT ═══
-const APP_VERSION = 'patafix-active-loan-product-v1';
+const APP_VERSION = 'patafix-desktop-full-width-v1';
 const SUPABASE_URL = 'https://ixxnjxqwbpetdituqvyp.supabase.co';
 const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Iml4eG5qeHF3YnBldGRpdHVxdnlwIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODQ4MzE3ODUsImV4cCI6MjEwMDQwNzc4NX0.1160hs2orD_D_y8-f46_vmDrn16XngLn2mHWITzv8-8';
 // Added custom storageKey to prevent GoTrue orphaned lock hanging in the browser.
