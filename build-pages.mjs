@@ -31,7 +31,7 @@ for (const file of [...shell, ...assets.map(name => `assets/${name}`)]) {
   await copyFile(source, join(out, file));
 }
 await writeFile(join(out, '404.html'), '<!doctype html><html lang="en"><meta charset="utf-8"><title>Page not found</title><h1>Page not found</h1><a href="/">Return to PataFix</a></html>\n');
-const headers = ['/', '/platform-console'].map(path => `${path}\n  Cache-Control: no-store\n`).join('')
+const headers = ['/', '/platform-console'].map(path => `${path}\n  Cache-Control: no-cache\n`).join('')
   + '/service-worker.js\n  Cache-Control: no-cache\n'
   + '/manifest.webmanifest\n  Content-Type: application/manifest+json\n';
 await writeFile(join(out, '_headers'), headers);

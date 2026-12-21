@@ -16,6 +16,7 @@ self.addEventListener('fetch', event => {
   const request = event.request;
   if (request.method === 'GET' && request.mode === 'navigate' &&
       new URL(request.url).origin === self.location.origin) {
-    event.respondWith(fetch(request, { cache: 'no-store' }));
+    // no-cache: always checks the server, but reuses the downloaded page when it has not changed.
+    event.respondWith(fetch(request, { cache: 'no-cache' }));
   }
 });
