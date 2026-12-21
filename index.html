@@ -15,12 +15,10 @@
 <link rel="icon" href="assets/patafix-icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="assets/patafix-icon-192.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+<link rel="preconnect" href="https://ixxnjxqwbpetdituqvyp.supabase.co">
 <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;600;700;800&display=swap" rel="stylesheet">
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
-<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/jspdf@2/dist/jspdf.umd.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/jspdf-autotable@3/dist/jspdf.plugin.autotable.min.js"></script>
 <style>
 :root{
 --bg-dark:#27105a;--bg-card:#3d1f7a;--sidebar:#170735;--border:#7653d6;
@@ -399,6 +397,7 @@ body{width:100%;max-width:100%;min-height:100%;overflow-x:hidden;overflow-y:visi
 <div class="modal" id="modalBox"></div>
 </div>
 
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script>
 // ═══ SUPABASE INIT ═══
 const APP_VERSION = 'patafix-desktop-full-width-v1';
@@ -413,6 +412,43 @@ const adminAuthClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY,
     auth: { persistSession: false, autoRefreshToken: false, storageKey: 'patafix-admin-auth' }
 });
 let sb = (table) => supabaseClient.from(table);
+const optionalScripts = new Map();
+function loadOptionalScript(url){
+  if(!optionalScripts.has(url)){
+    const promise=new Promise((resolve,reject)=>{
+      const script=document.createElement('script');
+      script.src=url;
+      script.async=true;
+      const timer=setTimeout(()=>{script.remove();reject(new Error('Download timed out. Please retry.'));},30000);
+      script.onload=()=>{clearTimeout(timer);resolve();};
+      script.onerror=()=>{clearTimeout(timer);script.remove();reject(new Error('Could not load report library. Please retry.'));};
+      document.head.appendChild(script);
+    }).catch(error=>{optionalScripts.delete(url);throw error;});
+    optionalScripts.set(url,promise);
+  }
+  return optionalScripts.get(url);
+}
+async function ensureExcel(){
+  try{
+    if(!window.XLSX)await loadOptionalScript('https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js');
+    return true;
+  }catch(e){toast(e.message,'error');return false;}
+}
+async function ensurePDF(){
+  try{
+    if(!window.jspdf)await loadOptionalScript('https://cdn.jsdelivr.net/npm/jspdf@2/dist/jspdf.umd.min.js');
+    if(!window.jspdf?.jsPDF?.API?.autoTable)await loadOptionalScript('https://cdn.jsdelivr.net/npm/jspdf-autotable@3/dist/jspdf.plugin.autotable.min.js');
+    return true;
+  }catch(e){toast(e.message,'error');return false;}
+}
+async function drawPataFixChart(key,canvas,options){
+  try{
+    if(!window.Chart)await loadOptionalScript('https://cdn.jsdelivr.net/npm/chart.js@4');
+    if(!canvas.isConnected)return;
+    charts[key]?.destroy();
+    charts[key]=new Chart(canvas,options);
+  }catch(e){console.warn('Chart unavailable:',e.message);}
+}
 
 // ═══ STATE ═══
 let currentUser = null;
@@ -1756,6 +1792,7 @@ async function submitNewPassword(){
 async function choosePataFixStaffRecord(records, authUser){
   const activeRecords = (records||[]).filter(row => row && row.is_active !== false && row.business_id);
   if(!activeRecords.length) return null;
+  if(activeRecords.length===1)return activeRecords[0];
   const localPreferred = localStorage.getItem('patafix_preferred_business_id') || '';
   const serverPreferred = authUser?.user_metadata?.patafix_business_id || '';
   const scored = await Promise.all(activeRecords.map(async row => {
@@ -1802,12 +1839,14 @@ async function resolveUserRole(authUser, staffCache = null, pwd = null){
           if(row && !staffMatches.find(existing => existing.id === row.id)) staffMatches.push(row);
         });
 
-        const byAuth = await sb('loan_staff').select('*').eq('auth_user_id', authUser.id);
+        const [byAuth,byEmail] = await Promise.all([
+          sb('loan_staff').select('*').eq('auth_user_id', authUser.id),
+          authUser.email ? sb('loan_staff').select('*').ilike('email',authUser.email) : Promise.resolve({data:[]})
+        ]);
         if(byAuth.error) console.warn('PataFix staff auth query error:', byAuth.error.message);
         addStaffRows(byAuth.data);
 
         if(authUser.email){
-          const byEmail = await sb('loan_staff').select('*').ilike('email', authUser.email);
           if(byEmail.error) console.warn('PataFix staff email query error:', byEmail.error.message);
           addStaffRows(byEmail.data);
         }
@@ -1849,7 +1888,7 @@ async function resolveUserRole(authUser, staffCache = null, pwd = null){
     localStorage.setItem('patafix_current_user', JSON.stringify(staff));
     if(staff.business_id){
       localStorage.setItem('patafix_preferred_business_id', staff.business_id);
-      if(authUser){
+      if(authUser && authUser.user_metadata?.patafix_business_id!==staff.business_id){
         try{
           await supabaseClient.auth.updateUser({ data:{ patafix_business_id: staff.business_id } });
         }catch(e){
@@ -1871,7 +1910,7 @@ async function resolveUserRole(authUser, staffCache = null, pwd = null){
     }
 
     if (!staffCache) { 
-        try{ await sb('loan_staff').update({last_login:new Date().toISOString()}).eq('id',staff.id); }catch(_){}
+        Promise.resolve(sb('loan_staff').update({last_login:new Date().toISOString()}).eq('id',staff.id)).catch(()=>{});
         // Attempt to load settings silently
         loadSettings();
     } else {
@@ -1908,7 +1947,6 @@ async function checkAuthSession(){
           showApp();
           // Run background tasks silently
           loadSettings();
-          applyRolloverPenalties();
           return true;
       } catch(e) {}
   }
@@ -1954,8 +1992,9 @@ function showApp(){
   loadCachedServiceBilling();
   renderServiceBillingOverlay();
   loadServiceBillingStatus({ silent:true });
-  setTimeout(applyRolloverPenalties,2000);
-  setTimeout(()=>refreshPataFixCreditScores(true),2500);
+  const startupUser=currentUser;
+  setTimeout(()=>{if(currentUser===startupUser)applyRolloverPenalties();},5000);
+  setTimeout(()=>{if(currentUser===startupUser)refreshPataFixCreditScores(true);},10000);
   if(window._patafixCreditRefreshTimer)clearInterval(window._patafixCreditRefreshTimer);
   window._patafixCreditRefreshTimer=setInterval(()=>refreshPataFixCreditScores(true),15*60*1000);
 }
@@ -2458,8 +2497,7 @@ async function renderDashboard(){
   const main=$('#mainContent');
   if(!currentUser?.business_id) return;
   try{
-    await refreshPataFixLoanAging();
-    await loadPataFixBranches();
+    await Promise.all([refreshPataFixLoanAging(),loadPataFixBranches()]);
     const todayFetch=today();
     const[loansR,schedR,todaySchedR,repR,appsR,clientsR]=await Promise.all([
       sb('loans').select('*,loan_clients(full_name,phone,id_number,address,branch_name),loan_applications(loan_products(*))').eq('business_id', currentUser.business_id),
@@ -2708,12 +2746,12 @@ async function renderDashboard(){
     const statusCounts={active:active.length,completed:allLoans.filter(l=>l.status==='completed').length,defaulted:allLoans.filter(l=>l.status==='defaulted').length,written_off:allLoans.filter(l=>l.status==='written_off').length};
     Object.values(charts).forEach(c=>{try{c.destroy()}catch(e){}});
     const ctx1=document.getElementById('chartStatus');
-    if(ctx1)charts.status=new Chart(ctx1,{type:'doughnut',data:{labels:Object.keys(statusCounts),datasets:[{data:Object.values(statusCounts),backgroundColor:['#059669','#2563eb','#dc2626','#94a3b8']}]},options:{responsive:true,plugins:{legend:{labels:{color:'#94a3b8'}}}}});
+    if(ctx1)drawPataFixChart('status',ctx1,{type:'doughnut',data:{labels:Object.keys(statusCounts),datasets:[{data:Object.values(statusCounts),backgroundColor:['#059669','#2563eb','#dc2626','#94a3b8']}]},options:{responsive:true,plugins:{legend:{labels:{color:'#94a3b8'}}}}});
       const months=[];for(let i=11;i>=0;i--){const d=new Date();d.setMonth(d.getMonth()-i);months.push(localISODate(d).slice(0,7))}
     const disbByMonth=months.map(m=>allLoans.filter(l=>l.status!=='recalled'&&l.disbursement_date&&l.disbursement_date.startsWith(m)).reduce((s,l)=>s+Number(l.disbursed_amount||0),0));
     const repByMonth=months.map(m=>allReps.filter(r=>r.payment_date&&r.payment_date.startsWith(m)).reduce((s,r)=>s+Number(r.amount||0),0));
     const ctx2=document.getElementById('chartMonthly');
-    if(ctx2)charts.monthly=new Chart(ctx2,{type:'bar',data:{labels:months.map(m=>m.slice(5)),datasets:[{label:'Disbursed',data:disbByMonth,backgroundColor:'#7c3aed'},{label:'Repaid',data:repByMonth,backgroundColor:'#059669'}]},options:{responsive:true,scales:{x:{ticks:{color:'#94a3b8'}},y:{ticks:{color:'#94a3b8'}}},plugins:{legend:{labels:{color:'#94a3b8'}}}}});
+    if(ctx2)drawPataFixChart('monthly',ctx2,{type:'bar',data:{labels:months.map(m=>m.slice(5)),datasets:[{label:'Disbursed',data:disbByMonth,backgroundColor:'#7c3aed'},{label:'Repaid',data:repByMonth,backgroundColor:'#059669'}]},options:{responsive:true,scales:{x:{ticks:{color:'#94a3b8'}},y:{ticks:{color:'#94a3b8'}}},plugins:{legend:{labels:{color:'#94a3b8'}}}}});
   }catch(e){main.innerHTML=`<div class="empty-state"><p>Error loading dashboard: ${e.message}</p></div>`;toast(e.message,'error')}
 }
 
@@ -2814,7 +2852,8 @@ function filterCreditRatings(){
   target.innerHTML=`<div class="table-wrap"><table><thead><tr><th>Client</th><th>Branch</th><th>Officer</th><th>Approved Limit</th><th>Current Score</th><th>Rating</th><th>Arrears Age</th><th>Clean Rounds</th><th>Reason</th><th></th></tr></thead><tbody>${rows.map(r=>`<tr><td><strong>${escapeHtml(r.client?.full_name||'-')}</strong><br><span style="font-size:11px;color:var(--text-secondary)">${escapeHtml(r.client?.id_number||'-')} | ${escapeHtml(r.client?.phone||'-')}</span></td><td>${escapeHtml(r.branch_name)}</td><td>${escapeHtml(r.officer_name)}</td><td><strong>${fmtMoney(r.approved_limit)}</strong></td><td><strong style="color:${Number(r.credit_score)<=0?'var(--accent-red)':'var(--accent-green)'}">${fmtMoney(r.credit_score)}</strong></td><td>${creditRatingBadge(r)}</td><td>${Number(r.current_arrears_days||0)} days</td><td>${Number(r.clean_loans_completed||0)}</td><td style="max-width:230px;font-size:12px;color:var(--text-secondary)">${escapeHtml(r.last_reason||'-')}</td><td><button class="btn btn-outline btn-sm" onclick="openCreditHistory('${r.client_id}')">History</button></td></tr>`).join('')||'<tr><td colspan="10" style="text-align:center;padding:24px;color:var(--text-secondary)">No matching clients</td></tr>'}</tbody></table></div>`;
 }
 
-function exportCreditRatingsExcel(){
+async function exportCreditRatingsExcel(){
+  if(!await ensureExcel())return;
   const rows=filteredCreditRatingRows();
   if(!rows.length)return toast('No credit-rating records match the current filters.','warning');
   const data=rows.map(r=>({
@@ -3490,6 +3529,7 @@ async function transferClientPortfolioRecords({clientIds,officerId,reason='',mov
 }
 
 async function exportClientsExcel(){
+  if(!await ensureExcel())return;
   try{
     // Fetch enriched client data with loan info and officer info
     const[{data:clients},{data:loans},{data:staff}]=await Promise.all([
@@ -4363,7 +4403,8 @@ function getFilteredDisbursementRows(){
   });
 }
 
-function exportDisbursementExcel(){
+async function exportDisbursementExcel(){
+  if(!await ensureExcel())return;
   if(typeof XLSX==='undefined')return toast('Excel library not loaded yet, please retry in a moment','error');
   const rows=getFilteredDisbursementRows();
   if(!rows.length)return toast('No disbursement records to download','warning');
@@ -5234,13 +5275,22 @@ function currentStaffBranchName(){
     return normalizeBranchName(currentUser?.branch_name || currentUser?.branch || currentUser?.branch_code || '');
 }
 
+const branchLoads=new Map();
 async function loadPataFixBranches(){
+    const biz=currentUser?.business_id;
+    if(!biz)return [];
+    if(branchLoads.has(biz))return branchLoads.get(biz);
+    const pending=fetchPataFixBranches(biz);
+    branchLoads.set(biz,pending);
+    try{return await pending;}finally{branchLoads.delete(biz);}
+}
+async function fetchPataFixBranches(biz){
     try{
-      const {data,error}=await sb('patafix_branches').select('*').eq('business_id',currentUser.business_id).order('name');
+      const {data,error}=await sb('patafix_branches').select('*').eq('business_id',biz).order('name');
       if(error) throw error;
-      window._patafixBranches=data||[];
+      if(currentUser?.business_id===biz)window._patafixBranches=data||[];
     }catch(e){
-      window._patafixBranches=[{name:'Head Office',branch_code:'HO',status:'active'}];
+      if(currentUser?.business_id===biz)window._patafixBranches=[{name:'Head Office',branch_code:'HO',status:'active'}];
     }
     return window._patafixBranches;
 }
@@ -5446,6 +5496,7 @@ async function viewClientPayments(loanId){
 }
 
 async function exportLoanPDF(id){
+  if(!await ensurePDF())return;
   const{data:loan}=await sb('loans').select('*').eq('id',id).single();
   const{data:schedules}=await sb('loan_schedules').select('*').eq('loan_id',id).order('installment_no');
   const{data:payments}=await sb('loan_repayments').select('*').eq('loan_id',id).order('payment_date',{ascending:true});
@@ -6031,6 +6082,7 @@ async function savePayment(){
 }
 
 async function printReceipt(id){
+  if(!await ensurePDF())return;
   const{data:rep}=await sb('loan_repayments').select('*').eq('id',id).single();
   if(!rep)return;
   const{jsPDF}=window.jspdf;const doc=new jsPDF({format:[80,140],unit:'mm'});
@@ -6049,7 +6101,8 @@ async function printReceipt(id){
   doc.save(`Receipt_${rep.receipt_no}.pdf`);toast('Receipt downloaded','success');
 }
 
-function exportRepaymentsExcel(){
+async function exportRepaymentsExcel(){
+  if(!await ensureExcel())return;
   const data=(cachedData.repayments||[]).map(r=>{
     const notes=(r.notes||'').toLowerCase();
     const isProcFee=notes.includes('processing fee');
@@ -6360,7 +6413,7 @@ async function renderOverdue(opts){
     });
 
     const ctx=document.getElementById('chartAging');
-    if(ctx)charts.aging=new Chart(ctx,{type:'bar',data:{labels:['1-30d','31-60d','61-90d','91-180d','>180d'],datasets:[{data:buckets,backgroundColor:['#f59e0b','#f97316','#ef4444','#dc2626','#7f1d1d']}]},options:{responsive:true,plugins:{legend:{display:false}},scales:{x:{ticks:{color:'#94a3b8'}},y:{ticks:{color:'#94a3b8'}}}}});
+    if(ctx)drawPataFixChart('aging',ctx,{type:'bar',data:{labels:['1-30d','31-60d','61-90d','91-180d','>180d'],datasets:[{data:buckets,backgroundColor:['#f59e0b','#f97316','#ef4444','#dc2626','#7f1d1d']}]},options:{responsive:true,plugins:{legend:{display:false}},scales:{x:{ticks:{color:'#94a3b8'}},y:{ticks:{color:'#94a3b8'}}}}});
 
   }catch(e){console.error(e);toast(e.message,'error')}
 }
@@ -6487,7 +6540,8 @@ async function loadArrearsDues(startDate, endDate){
   if(icon){ icon.style.transform='rotate(180deg)'; }
 }
 
-function downloadDuesExcel(){
+async function downloadDuesExcel(){
+  if(!await ensureExcel())return;
   const snap=window._overdueSnapshot;
   if(!snap){toast('No data to download','error');return;}
   const startDate=snap.asOfDuesStartDate||snap.asOfDuesDate||snap.asOfDate;
@@ -6529,7 +6583,8 @@ function downloadDuesExcel(){
   toast('Dues report downloaded!','success');
 }
 
-function downloadMissedExcel(){
+async function downloadMissedExcel(){
+  if(!await ensureExcel())return;
   const snap=window._overdueSnapshot;
   if(!snap||!snap.missedLoanRows){toast('No data to download','error');return;}
   const{asOfDate,missedLoanRows}=snap;
@@ -6555,7 +6610,8 @@ function downloadMissedExcel(){
   toast('Missed installments report downloaded!','success');
 }
 
-function downloadArrearsSummaryExcel(){
+async function downloadArrearsSummaryExcel(){
+  if(!await ensureExcel())return;
   const snap=window._overdueSnapshot;
   if(!snap||!snap.overdueLoans){toast('No data to download','error');return;}
   const{asOfDate,overdueLoans}=snap;
@@ -7069,6 +7125,7 @@ async function previewReport(id){
 
 // ─── REPORT DOWNLOADER ───
 async function downloadReport(id){
+  if(!await ensureExcel())return;
   toast('Generating report...','info');
   try{
     const data=await loadReportData(id);
@@ -7370,7 +7427,8 @@ async function renderOfficerDashboard(){
   }
 }
 
-function downloadOfficerDashboardReport(){
+async function downloadOfficerDashboardReport(){
+  if(!await ensureExcel())return;
   if(typeof XLSX==='undefined')return toast('Excel library is still loading. Please retry.','warning');
   const r=window._officerDashboardReport;
   if(!r)return toast('Open an officer dashboard before downloading.','warning');
@@ -7626,7 +7684,8 @@ function applyChargesExcessFilters(){
   if(summary)summary.textContent=`${visible} transaction${visible===1?'':'s'} shown | ${range.label}${state.balance==='unused'?' | Unused balances only':''}`;
 }
 
-function downloadChargesExcessActivityExcel(){
+async function downloadChargesExcessActivityExcel(){
+  if(!await ensureExcel())return;
   if(typeof XLSX==='undefined')return toast('Excel library is still loading. Please retry.','warning');
   const data=window._chargesExcessData;
   if(!data)return toast('Charges account data is not ready','warning');
@@ -7687,7 +7746,8 @@ function downloadChargesExcessActivityExcel(){
   toast(`${exportRows.length} transaction${exportRows.length===1?'':'s'} exported`,'success');
 }
 
-function downloadUnusedChargesExcel(){
+async function downloadUnusedChargesExcel(){
+  if(!await ensureExcel())return;
   if(typeof XLSX==='undefined')return toast('Excel library is still loading. Please retry.','warning');
   const data=window._chargesExcessData;
   if(!data)return toast('Charges account data is not ready','warning');
@@ -9112,7 +9172,8 @@ function attachPerformanceArrears(loans, schedules, asOfDate){
   });
 }
 
-function downloadOfficerPerformanceReport(){
+async function downloadOfficerPerformanceReport(){
+  if(!await ensureExcel())return;
   if(typeof XLSX==='undefined')return toast('Excel library is still loading. Please retry.','warning');
   const rows = window._perfRows || [];
   if(!rows.length) return toast('No data to download','warning');
@@ -9365,10 +9426,10 @@ async function renderOfficerPerformance(){
       const colors=['#3b82f6','#10b981','#f59e0b','#8b5cf6','#ef4444','#f97316','#06b6d4'];
 
       const ctx1=document.getElementById('chartOfficerLoans');
-      if(ctx1)charts.officerLoans=new Chart(ctx1,{type:'bar',data:{labels,datasets:[{label:'Active Loans',data:rows.map(r=>r.oActive.length),backgroundColor:colors}]},options:{responsive:true,plugins:{legend:{display:false}},scales:{x:{ticks:{color:'#94a3b8'}},y:{ticks:{color:'#94a3b8'}}}}});
+      if(ctx1)drawPataFixChart('officerLoans',ctx1,{type:'bar',data:{labels,datasets:[{label:'Active Loans',data:rows.map(r=>r.oActive.length),backgroundColor:colors}]},options:{responsive:true,plugins:{legend:{display:false}},scales:{x:{ticks:{color:'#94a3b8'}},y:{ticks:{color:'#94a3b8'}}}}});
 
       const ctx2=document.getElementById('chartOfficerCollections');
-      if(ctx2)charts.officerCol=new Chart(ctx2,{type:'bar',data:{labels,datasets:[{label:'Collected (KES)',data:rows.map(r=>r.collected),backgroundColor:colors.slice(1)}]},options:{responsive:true,plugins:{legend:{display:false}},scales:{x:{ticks:{color:'#94a3b8'}},y:{ticks:{color:'#94a3b8'}}}}});
+      if(ctx2)drawPataFixChart('officerCol',ctx2,{type:'bar',data:{labels,datasets:[{label:'Collected (KES)',data:rows.map(r=>r.collected),backgroundColor:colors.slice(1)}]},options:{responsive:true,plugins:{legend:{display:false}},scales:{x:{ticks:{color:'#94a3b8'}},y:{ticks:{color:'#94a3b8'}}}}});
     }
   }catch(e){main.innerHTML=`<div class="empty-state"><p>Error: ${e.message}</p></div>`;toast(e.message,'error')}
 }
@@ -9554,7 +9615,8 @@ async function rejectExpense(id){
   try{const{error}=await supabaseClient.rpc('patafix_decide_expense',{p_expense_id:id,p_decision:'rejected',p_reason:reason});if(error)throw error;toast('Expense rejected.','success');closeModal();renderExpenses();}catch(e){toast(e.message,'error');if(btn){btn.disabled=false;btn.textContent='Reject Expense';}}
 }
 
-function downloadExpensesExcel(){
+async function downloadExpensesExcel(){
+  if(!await ensureExcel())return;
   if(typeof XLSX==='undefined')return toast('Excel library is still loading. Please retry.','warning');
   const data=window._patafixExpenses;if(!data?.rows?.length)return toast('No expenses to export for this period.','info');
   const aoa=[['PataFix - Operational Expenses'],['Generated',new Date().toLocaleString('en-KE')],['Branch Filter',appFilters.expenses?.branch||'all'],[],['Date','Branch','Expense No','Category','Description','Method','Reference','Requested By','Amount (KES)','Status','Approved By','Rejection Reason'],...data.rows.map(e=>[e.expense_date,normalizeBranchName(e.branch_name),e.expense_no,e.category,e.description,e.payment_method,e.payment_reference||'',data.staffMap[e.requested_by]||'',Number(e.amount||0),e.status,data.staffMap[e.approved_by]||'',e.rejection_reason||''])];
@@ -10688,7 +10750,8 @@ function updateCalc(){
   `;
 }
 
-function downloadCalcExcel(){
+async function downloadCalcExcel(){
+  if(!await ensureExcel())return;
   const data=lastCalcSchedule.map(s=>({'#':s.no,Principal:Number(s.principal.toFixed(2)),Interest:Number(s.interest.toFixed(2)),Installment:Number(s.total.toFixed(2)),Balance:Number(s.balance.toFixed(2))}));
   const ws=XLSX.utils.json_to_sheet(data);const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,'Schedule');XLSX.writeFile(wb,'PataFix_Loan_Schedule.xlsx');
   toast('Downloaded','success');
@@ -11165,7 +11228,7 @@ async function handleExcelImport(ev){
   if(!file)return;
   if(!hasRole('admin'))return toast('Admin access required','warning');
   if(!currentUser?.business_id)return toast('No business context','error');
-  if(typeof XLSX==='undefined')return toast('Excel library not loaded yet, please retry in a moment','error');
+  if(!await ensureExcel())return;
 
   const statusEl=document.getElementById('importStatus');
   const progBox=document.getElementById('importProgressBox');
@@ -11632,10 +11695,7 @@ if('serviceWorker' in navigator && location.protocol.startsWith('http')){
   setupMobileProtections();
   if(await refreshPataFixBrowserCache()) return;
   keepSupabaseAlive();
-  const loggedIn=await checkAuthSession();
-  if(loggedIn){
-    await applyRolloverPenalties();
-  }
+  await checkAuthSession();
 })();
 </script>
 </body>
