@@ -9646,6 +9646,17 @@ function renderAccountingMovementTrail(entries=window._patafixAccountingJournalE
   scheduleResponsiveTableEnhancement();
 }
 
+async function fetchAccountingRows(queryFactory){
+  const pageSize=250;
+  const rows=[];
+  for(let offset=0;;offset+=pageSize){
+    const {data,error}=await queryFactory().order('id').range(offset,offset+pageSize-1);
+    if(error) throw error;
+    rows.push(...(data||[]));
+    if((data||[]).length<pageSize)return {data:rows};
+  }
+}
+
 async function renderAccounting() {
   const main=$('#mainContent');
   if(!currentUser?.business_id) return;
@@ -9690,14 +9701,14 @@ async function renderAccounting() {
     const qEndFull = qEnd + 'T23:59:59.999+03:00';
 
     const[loansR,repR,cliR,penR,allLoansMapR,expensesR,journalR,assetsR]=await Promise.all([
-      sb('loans').select('*').eq('business_id',biz).gte('disbursement_date',qStart).lte('disbursement_date',qEnd).order('disbursement_date', {ascending: false}).limit(100000),
-      sb('loan_repayments').select('*').eq('business_id',biz).gte('payment_date',qStartFull).lte('payment_date',qEndFull).order('payment_date', {ascending: false}).limit(100000),
-      sb('loan_clients').select('id,created_at,notes').eq('business_id',biz).order('created_at', {ascending: false}).limit(100000),
-      sb('loan_penalties').select('id,loan_id,penalty_amount,date_charged,is_waived').eq('business_id',biz).eq('is_waived',false).gte('date_charged',qStart).lte('date_charged',qEnd).order('date_charged', {ascending: false}).limit(100000),
-      sb('loans').select('id,client_id,principal_amount,total_interest,total_payable,disbursement_date,loan_officer_id').eq('business_id',biz).order('disbursement_date', {ascending: true}).limit(100000),
-      sb('patafix_expenses').select('*').eq('business_id',biz).eq('status','approved').gte('expense_date',qStart).lte('expense_date',qEnd).order('expense_date',{ascending:false}).limit(100000),
-      sb('journal_entries').select('id,date,ref,description,debit,credit,amount').eq('business_id',biz).gte('date',qStart).lte('date',qEnd).order('date',{ascending:false}).limit(100000),
-      sb('patafix_company_assets').select('*').eq('business_id',biz).order('asset_date',{ascending:false}).limit(100000)
+      fetchAccountingRows(()=>sb('loans').select('*').eq('business_id',biz).gte('disbursement_date',qStart).lte('disbursement_date',qEnd).order('disbursement_date', {ascending: false})),
+      fetchAccountingRows(()=>sb('loan_repayments').select('*').eq('business_id',biz).gte('payment_date',qStartFull).lte('payment_date',qEndFull).order('payment_date', {ascending: false})),
+      fetchAccountingRows(()=>sb('loan_clients').select('id,created_at,notes,branch_name').eq('business_id',biz).order('created_at', {ascending: false})),
+      fetchAccountingRows(()=>sb('loan_penalties').select('id,loan_id,penalty_amount,date_charged,is_waived').eq('business_id',biz).eq('is_waived',false).gte('date_charged',qStart).lte('date_charged',qEnd).order('date_charged', {ascending: false})),
+      fetchAccountingRows(()=>sb('loans').select('id,client_id,principal_amount,total_interest,total_payable,disbursement_date,loan_officer_id,branch_name,status').eq('business_id',biz).order('disbursement_date', {ascending: true})),
+      fetchAccountingRows(()=>sb('patafix_expenses').select('*').eq('business_id',biz).eq('status','approved').gte('expense_date',qStart).lte('expense_date',qEnd).order('expense_date',{ascending:false})),
+      fetchAccountingRows(()=>sb('journal_entries').select('id,date,ref,description,debit,credit,amount,branch_name').eq('business_id',biz).gte('date',qStart).lte('date',qEnd).order('date',{ascending:false})),
+      fetchAccountingRows(()=>sb('patafix_company_assets').select('*').eq('business_id',biz).order('asset_date',{ascending:false}))
     ]);
     if(loansR.error) throw new Error('Loans fetch error: '+loansR.error.message);
     if(repR.error) throw new Error('Repayments fetch error: '+repR.error.message);
@@ -9712,7 +9723,7 @@ async function renderAccounting() {
     const allClients = cliR.data||[];
     const allPenalties = penR.data||[];
     const approvedExpensesAll = expensesR.data||[];
-    const journalEntries = journalR.data||[];
+    const journalEntries = filterByBranch(journalR.data||[],'accounting');
     const allCompanyAssetsAll = assetsR.data||[];
     const branchSourceRows=[...approvedExpensesAll,...allCompanyAssetsAll];
     const approvedExpenses = filterByBranch(approvedExpensesAll,'accounting');
@@ -9724,7 +9735,7 @@ async function renderAccounting() {
     allLoansForMapping.forEach(l=>{ loanMap[l.id]=l; });
     const clientFirstLoan = {};
     allLoansForMapping.forEach(l=>{
-      if(l.client_id && !clientFirstLoan[l.client_id]) clientFirstLoan[l.client_id]=l;
+      if(l.client_id && l.status!=='recalled' && l.disbursement_date && !clientFirstLoan[l.client_id]) clientFirstLoan[l.client_id]=l;
     });
     const dateInSelectedRange = (dateISO) => {
       const d=String(dateISO||'').slice(0,10);
@@ -9734,9 +9745,9 @@ async function renderAccounting() {
     // These rows already came from one authoritative server-side period filter.
     // A second browser-side pass used to reinterpret UTC timestamps and could
     // move Kenya evening payments into a neighbouring reporting period.
-    const filteredLoans = allLoans.filter(l=>l.disbursement_date&&l.status!=='recalled');
-    const filteredReps = allReps;
-    const filteredClients = allClients.filter(c=>registrationFeeIncomeAmount(c, clientFirstLoan[c.id])>0 && dateInSelectedRange(registrationFeeIncomeDate(c, clientFirstLoan[c.id])));
+    const filteredLoans = filterByBranch(allLoans.filter(l=>l.disbursement_date&&l.status!=='recalled'),'accounting');
+    const filteredReps = filterByBranch(allReps.map(r=>({...r,branch_name:r.branch_name||loanMap[r.loan_id]?.branch_name})),'accounting');
+    const filteredClients = filterByBranch(allClients,'accounting').filter(c=>registrationFeeIncomeAmount(c, clientFirstLoan[c.id])>0 && dateInSelectedRange(registrationFeeIncomeDate(c, clientFirstLoan[c.id])));
     const filteredPenalties = allPenalties.filter(p=>p.date_charged);
 
     // Principal disbursed
@@ -9755,7 +9766,8 @@ async function renderAccounting() {
     const calcInterestPortionAcct = (r) => {
       try{
         const stored = Number(r.interest_portion||0);
-        if(stored > 0) return stored; // trust the ledger value when present
+        const allocated = Number(r.principal_portion||0)+stored+Number(r.penalty_portion||0)+Number(r.processing_fee_portion||0);
+        if(stored > 0 || (r.interest_portion!=null && allocated>=Number(r.amount||0)-0.01)) return stored;
         // Fallback for imported/legacy records with no stored portion
         const loan = loanMap[r.loan_id];
         if(!loan) return 0;
@@ -9782,6 +9794,7 @@ async function renderAccounting() {
     // Profit & Loss uses approved operational expenses only. Principal movement
     // remains outside revenue and expenses because it is balance-sheet capital.
     const grossRevenue = processingFees + interestCollected + penaltiesCollected + registrationFees;
+    const grossLoanCollections = filteredReps.reduce((s,r)=>s+Number(r.amount||0),0);
     const totalExpenses = approvedExpenses.reduce((s,e)=>s+Number(e.amount||0),0);
     const netProfit = grossRevenue-totalExpenses;
     const expenseByCategory={};
@@ -9833,7 +9846,9 @@ async function renderAccounting() {
       const procAmt = Number(r.processing_fee_portion||0);
       officerStats[offId].interest += intAmt;
       officerStats[offId].proc += procAmt;
-      officerStats[offId].total += intAmt+procAmt;
+      const penaltyAmt=Number(r.penalty_portion||0);
+      officerStats[offId].penalty=(officerStats[offId].penalty||0)+penaltyAmt;
+      officerStats[offId].total += intAmt+procAmt+penaltyAmt;
     });
 
     let offHtml = '';
@@ -9849,6 +9864,7 @@ async function renderAccounting() {
               <span>Reg: ${fmtMoney(off.reg)}</span>
               <span>Proc: ${fmtMoney(off.proc)}</span>
               <span>Interest: ${fmtMoney(off.interest)}</span>
+              <span>Penalties: ${fmtMoney(off.penalty||0)}</span>
             </div>
           </div>
         `;
@@ -9870,7 +9886,8 @@ async function renderAccounting() {
       
       <div class="kpi-grid">
         <div class="kpi-card" style="border-top:4px solid ${netProfit>=0?'var(--accent-green)':'var(--accent-red)'}"><div class="kpi-label">Net Profit</div><div class="kpi-value" style="color:${netProfit>=0?'var(--accent-green)':'var(--accent-red)'}">${fmtMoney(netProfit)}</div><div class="kpi-sub">Gross revenue less approved expenses</div></div>
-        <div class="kpi-card"><div class="kpi-label">Gross Revenue</div><div class="kpi-value" style="color:var(--accent-green)">${fmtMoney(grossRevenue)}</div><div class="kpi-sub">Fees + interest + penalties</div></div>
+        <div class="kpi-card"><div class="kpi-label">Gross Revenue (Cash Basis)</div><div class="kpi-value" style="color:var(--accent-green)">${fmtMoney(grossRevenue)}</div><div class="kpi-sub">Income before operating expenses</div></div>
+        <div class="kpi-card"><div class="kpi-label">Gross Loan Collections</div><div class="kpi-value">${fmtMoney(grossLoanCollections)}</div><div class="kpi-sub">All loan repayments, including principal</div></div>
         <div class="kpi-card" style="border-top:4px solid var(--accent-red)"><div class="kpi-label">Approved Expenses</div><div class="kpi-value" style="color:var(--accent-red)">${fmtMoney(totalExpenses)}</div><div class="kpi-sub">${approvedExpenses.length} approved expense(s)</div></div>
         <div class="kpi-card"><div class="kpi-label">Processing/Application Fees</div><div class="kpi-value">${fmtMoney(processingFees)}</div><div class="kpi-sub">Fees collected</div></div>
         <div class="kpi-card"><div class="kpi-label">Registration Fees</div><div class="kpi-value">${fmtMoney(registrationFees)}</div><div class="kpi-sub">${filteredClients.length} new client fee(s), product-based</div></div>
@@ -9889,7 +9906,7 @@ async function renderAccounting() {
             <div style="display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid var(--border);font-size:13px"><span>Registration Fees</span><strong>${fmtMoney(registrationFees)}</strong></div>
             <div style="display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid var(--border);font-size:13px"><span>Interest Collected</span><strong>${fmtMoney(interestCollected)}</strong></div>
             <div style="display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid var(--border);font-size:13px"><span>Penalties Collected</span><strong>${fmtMoney(penaltiesCollected)}</strong></div>
-            <div style="display:flex;justify-content:space-between;padding:9px 0;font-size:14px"><strong>Gross Revenue</strong><strong style="color:var(--accent-green)">${fmtMoney(grossRevenue)}</strong></div>
+            <div style="display:flex;justify-content:space-between;padding:9px 0;font-size:14px"><strong>Gross Revenue (Cash Basis)</strong><strong style="color:var(--accent-green)">${fmtMoney(grossRevenue)}</strong></div>
           </div>
           <div>
             <div style="font-size:12px;font-weight:800;color:var(--text-secondary);margin-bottom:5px">OPERATING EXPENSES</div>
