@@ -1453,6 +1453,7 @@ async function audit(action,table_name,record_id,old_value,new_value){
 }
 
 function auditActionLabel(action){
+  if(action==='client_charge_transferred_to_penalty')return 'Penalty paid from another client’s Charges & Excess';
   return String(action||'activity').replace(/_/g,' ').replace(/\b\w/g,c=>c.toUpperCase());
 }
 
@@ -7676,7 +7677,7 @@ async function loadChargesExcessAccountData(){
     const type=tx.transaction_type==='refund_debit'?'Refund / Reversal'
       :tx.transaction_type==='transfer_out'?'Transfer Out'
       :tx.transaction_type==='transfer_in'?'Transfer In'
-      :tx.transaction_type==='loan_transfer_debit'?'Transferred to Loan Repayment'
+      :tx.transaction_type==='loan_transfer_debit'?(tx.source_key?.startsWith('penalty-transfer:')?'Transferred to Loan Penalty':'Transferred to Loan Repayment')
       :isExcess?'Excess Repayment'
       :isRegistration?(isDebit?'Registration Fee Used':'Registration Fee Deposit')
       :tx.charge_type==='processing'?(isDebit?'Processing/Application Fee Used':'Processing/Application Fee Deposit')
@@ -8146,6 +8147,12 @@ function walletActionClientRows(clients){
 
 function filterWalletTargetClients(value){
   const data=window._walletActionData||{};
+  const selected=$('#walletTargetClientId');
+  if(selected?.value){
+    selected.value='';
+    $('#walletTargetClientSelected').textContent='No client selected';
+    refreshWalletTargetLoans();
+  }
   const q=String(value||'').trim().toLowerCase();
   const matches=(data.clients||[]).filter(c=>c.id!==data.sourceClientId&&(!q||[c.full_name,c.phone,c.id_number].join(' ').toLowerCase().includes(q)));
   const box=document.getElementById('walletTargetClientList');
@@ -8167,18 +8174,55 @@ function selectWalletTargetClient(clientId){
 }
 
 function walletTransferDestinationChanged(){
-  const isLoan=document.getElementById('walletTransferDestination')?.value==='loan';
+  const isLoan=document.getElementById('walletTransferDestination')?.value!=='charges';
   const wrap=document.getElementById('walletTargetLoanWrap');
   if(wrap)wrap.style.display=isLoan?'block':'none';
   refreshWalletTargetLoans();
 }
 
-function refreshWalletTargetLoans(){
+async function refreshWalletTargetLoans(){
   const select=document.getElementById('walletTargetLoanId');
   if(!select)return;
   const clientId=document.getElementById('walletTargetClientId')?.value||'';
+  const destination=$('#walletTransferDestination')?.value;
+  const action=window._walletActionData;
+  const amount=$('#walletTransferAmount');
+  if(!action||!amount)return;
+  action.penaltyOptions=[];
+  amount.max=action.clientBalances[action.sourceClientId];
+  select.disabled=false;
+  if(destination==='penalty'){
+    select.innerHTML='<option value="">Select receiving client first...</option>';
+    if(!clientId)return;
+    select.disabled=true;
+    select.innerHTML='<option value="">Checking unpaid penalties...</option>';
+    try{
+      const {data,error}=await supabaseClient.rpc('patafix_wallet_penalty_options',{p_client_id:clientId});
+      if(!select.isConnected||action!==window._walletActionData||$('#walletTargetClientId')?.value!==clientId||$('#walletTransferDestination')?.value!=='penalty')return;
+      if(error)throw error;
+      action.penaltyOptions=data||[];
+      select.disabled=!action.penaltyOptions.length;
+      select.innerHTML=select.disabled?'<option value="">No eligible unpaid penalties</option>':
+        '<option value="">Select loan penalty...</option>'+action.penaltyOptions.map(l=>`<option value="${l.loan_id}">${escapeHtml(l.loan_no)} - Unpaid penalty ${fmtMoney(l.unpaid)}</option>`).join('');
+    }catch(e){
+      if(select.isConnected&&$('#walletTargetClientId')?.value===clientId&&$('#walletTransferDestination')?.value==='penalty'){
+        select.innerHTML='<option value="">Could not load penalties</option>';
+        toast(e.message,'error');
+      }
+    }
+    return;
+  }
   const loans=(window._walletActionData?.loans||[]).filter(l=>l.client_id===clientId&&l.status==='active'&&Number(l.outstanding_balance||0)>0.009);
   select.innerHTML='<option value="">Select active loan...</option>'+loans.map(l=>`<option value="${l.id}">${escapeHtml(l.loan_no||'-')} - Balance ${fmtMoney(l.outstanding_balance||0)}</option>`).join('');
+}
+
+function walletPenaltySelected(){
+  const action=window._walletActionData;
+  const penalty=action?.penaltyOptions?.find(l=>l.loan_id===$('#walletTargetLoanId')?.value);
+  if(!penalty)return;
+  const amount=$('#walletTransferAmount');
+  amount.max=Math.min(Number(penalty.unpaid),Number(action.clientBalances[action.sourceClientId]));
+  amount.value=amount.max;
 }
 
 async function openClientWalletRefundModal(clientId,suggestedAmount=0){
@@ -8230,43 +8274,54 @@ async function openClientWalletTransferModal(clientId){
   const balance=Number(data.clientBalances?.[clientId]||0);
   if(!client||balance<=0.009)return toast('This client has no available balance to transfer.','warning');
   const clients=(data.clients||[]).filter(c=>c.id!==clientId);
-  window._walletActionData={...data,clients,sourceClientId:clientId};
+  window._walletActionData={...data,clients,sourceClientId:clientId,requestId:genId()};
   openModal(`
     <h2>Transfer Client Balance</h2>
     <p style="font-size:12px;color:var(--text-secondary);margin-bottom:12px">Transfer money from <strong>${escapeHtml(client.full_name||'Client')}</strong>. Available: <strong>${fmtMoney(balance)}</strong>.</p>
     <div class="form-row">
-      <div class="form-group"><label>Destination *</label><select class="select" id="walletTransferDestination" onchange="walletTransferDestinationChanged()"><option value="charges">Another Client's Charges Account</option><option value="loan">Another Client's Loan Repayment</option></select></div>
+      <div class="form-group"><label>Destination *</label><select class="select" id="walletTransferDestination" onchange="walletTransferDestinationChanged()"><option value="charges">Another Client's Charges Account</option><option value="loan">Another Client's Loan Repayment</option><option value="penalty">Another Client's Loan Penalty</option></select></div>
       <div class="form-group"><label>Amount (KES) *</label><input class="input" id="walletTransferAmount" type="number" min="0.01" max="${balance}" step="0.01"></div>
     </div>
     <div class="form-group"><label>Receiving Client *</label><input class="input" id="walletTargetClientSearch" placeholder="Search name, phone or ID..." onfocus="document.getElementById('walletTargetClientList').style.display='block'" oninput="document.getElementById('walletTargetClientList').style.display='block';filterWalletTargetClients(this.value)"><input type="hidden" id="walletTargetClientId"><div id="walletTargetClientList" style="max-height:170px;overflow:auto;border:1px solid var(--border);border-radius:8px;background:var(--bg-card)">${walletActionClientRows(clients)}</div><div id="walletTargetClientSelected" style="font-size:12px;color:var(--text-secondary);margin-top:5px">No client selected</div></div>
-    <div class="form-group" id="walletTargetLoanWrap" style="display:none"><label>Receiving Active Loan *</label><select class="select" id="walletTargetLoanId"><option value="">Select receiving client first...</option></select></div>
+    <div class="form-group" id="walletTargetLoanWrap" style="display:none"><label>Receiving Active Loan *</label><select class="select" id="walletTargetLoanId" onchange="walletPenaltySelected()"><option value="">Select receiving client first...</option></select></div>
     <div class="form-row"><div class="form-group"><label>Transfer Date *</label><input class="input" id="walletTransferDate" type="date" value="${today()}"></div><div class="form-group"><label>Reference</label><input class="input" id="walletTransferReference" placeholder="Internal transfer reference"></div></div>
     <div class="form-group"><label>Reason *</label><textarea class="input" id="walletTransferReason" rows="3" placeholder="Reason and authorization for this transfer"></textarea></div>
     <div class="modal-actions"><button class="btn btn-outline" onclick="closeModal()">Cancel</button><button class="btn btn-primary" id="btnWalletTransfer" onclick="saveClientWalletTransfer('${clientId}')">Confirm Transfer</button></div>`);
 }
 
 async function saveClientWalletTransfer(sourceClientId){
+  if(!hasFinancePermission('manage_charge_adjustments',['admin']))return toast('Charge transfer access is restricted.','warning');
+  const action=window._walletActionData;
+  const btn=$('#btnWalletTransfer');
+  if(!btn||btn.disabled||action?.sourceClientId!==sourceClientId)return;
   const destination=document.getElementById('walletTransferDestination')?.value||'charges';
   const targetClientId=document.getElementById('walletTargetClientId')?.value||'';
   const loanId=document.getElementById('walletTargetLoanId')?.value||'';
   const amount=Number(document.getElementById('walletTransferAmount')?.value||0);
   const reason=(document.getElementById('walletTransferReason')?.value||'').trim();
   if(!targetClientId)return toast('Select the receiving client.','warning');
-  if(destination==='loan'&&!loanId)return toast('Select the receiving active loan.','warning');
-  if(amount<=0)return toast('Enter a valid transfer amount.','warning');
+  if(destination!=='charges'&&!loanId)return toast('Select the receiving active loan.','warning');
+  if(!Number.isFinite(amount)||amount<=0||!$('#walletTransferAmount').checkValidity())return toast('Enter a valid amount within the available balance.','warning');
   if(!reason)return toast('Enter the transfer reason.','warning');
-  if(!await confirm_(`Transfer ${fmtMoney(amount)} to the selected ${destination==='loan'?'loan repayment':'Charges Account'}?`))return;
-  const btn=document.getElementById('btnWalletTransfer');if(btn){btn.disabled=true;btn.textContent='Transferring...';}
+  const target=action.clients.find(c=>c.id===targetClientId);
+  if(!target)return toast('Select the receiving client.','warning');
+  const penalty=action.penaltyOptions?.find(l=>l.loan_id===loanId);
+  if(destination==='penalty'&&(!penalty||amount>Number(penalty.unpaid)))return toast('Check the unpaid penalty amount.','warning');
+  const purpose=destination==='penalty'?`penalty on loan ${penalty.loan_no}`:destination==='loan'?'loan repayment':'Charges Account';
+  if(!await confirm_(`Transfer ${fmtMoney(amount)} from ${action.clientById[sourceClientId].full_name} to ${target.full_name} for ${purpose}?`))return;
+  btn.disabled=true;btn.textContent='Transferring...';
   try{
     const common={p_from_client_id:sourceClientId,p_amount:amount,p_transaction_date:document.getElementById('walletTransferDate')?.value||today(),p_reference:(document.getElementById('walletTransferReference')?.value||'').trim()||null,p_reason:reason};
-    const call=destination==='loan'
+    const call=destination==='penalty'
+      ?supabaseClient.rpc('patafix_transfer_charge_to_penalty',{...common,p_to_client_id:targetClientId,p_loan_id:loanId,p_request_id:action.requestId})
+      :destination==='loan'
       ?supabaseClient.rpc('patafix_transfer_charge_to_loan',{...common,p_loan_id:loanId})
       :supabaseClient.rpc('patafix_transfer_client_charge',{...common,p_to_client_id:targetClientId});
     const{data,error}=await call;if(error)throw error;
-    await audit(destination==='loan'?'client_charge_transferred_to_loan':'client_charge_transferred','client_charge_transactions',sourceClientId,null,{target_client_id:targetClientId,loan_id:loanId||null,amount,reason,reference:data?.reference||''});
-    toast(destination==='loan'?`Transfer recorded as repayment. Loan balance: ${fmtMoney(data?.loan_balance||0)}.`:`Transfer complete. Sending balance: ${fmtMoney(data?.from_balance||0)}.`,'success');
+    if(destination!=='penalty')await audit(destination==='loan'?'client_charge_transferred_to_loan':'client_charge_transferred','client_charge_transactions',sourceClientId,null,{target_client_id:targetClientId,loan_id:loanId||null,amount,reason,reference:data?.reference||''});
+    toast(destination==='penalty'?`Penalty paid. Receipt: ${data.receipt_no}. Loan balance: ${fmtMoney(data.loan_balance)}.`:destination==='loan'?`Transfer recorded as repayment. Loan balance: ${fmtMoney(data?.loan_balance||0)}.`:`Transfer complete. Sending balance: ${fmtMoney(data?.from_balance||0)}.`,'success');
     closeModal();window._chargesExcessData=null;cachedData.loans=null;cachedData.schedules=null;cachedData.repayments=null;await openChargesClientAccount(sourceClientId,'charges');
-  }catch(e){toast(`${e.message}. Run patafix-expenses-and-wallet-actions.sql in Supabase if this is the first deployment.`,'error');if(btn){btn.disabled=false;btn.textContent='Confirm Transfer';}}
+  }catch(e){toast(e.message,'error');btn.disabled=false;btn.textContent='Confirm Transfer';}
 }
 
 function filterChargesExcessStatement(q){
